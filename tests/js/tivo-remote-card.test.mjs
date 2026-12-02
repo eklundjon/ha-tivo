@@ -149,6 +149,54 @@ describe("discoverDeviceEntities", () => {
       "button.living_room_hypnotoad_wgn",
     ]);
   });
+
+  it("prefers translation_key === 'channel' even when the channel sensor is renamed", () => {
+    const hass = makeHass();
+    delete hass.entities["sensor.living_room_hypnotoad_channel"];
+    hass.entities["sensor.living_room_hypnotoad_disk_usage"].translation_key = "disk_usage";
+    hass.entities["sensor.living_room_hypnotoad_active_recordings"].translation_key =
+      "active_recordings";
+    hass.entities["sensor.tivo_tuner_custom"] = {
+      device_id: "dev-tivo-1",
+      platform: "tivo",
+      translation_key: "channel",
+    };
+
+    const siblings = discoverDeviceEntities(hass, "remote.living_room_hypnotoad");
+    assert.equal(siblings.channelEntityId, "sensor.tivo_tuner_custom");
+  });
+
+  it("caches registry scans by hass.entities object identity and invalidates on replacement", () => {
+    const base = makeHass();
+    let ownKeysCalls = 0;
+    const proxiedEntities = new Proxy(base.entities, {
+      ownKeys(target) {
+        ownKeysCalls += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const hass = { entities: proxiedEntities, states: base.states };
+
+    const first = discoverDeviceEntities(hass, "remote.living_room_hypnotoad");
+    const second = discoverDeviceEntities(hass, "remote.living_room_hypnotoad");
+    assert.equal(ownKeysCalls, 1);
+    assert.equal(second.channelEntityId, first.channelEntityId);
+
+    // Replacing hass.entities (as HA does on registry update) rescans cleanly.
+    const nextEntities = {
+      ...base.entities,
+      "sensor.tivo_renamed": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+        translation_key: "channel",
+      },
+    };
+    const third = discoverDeviceEntities(
+      { entities: nextEntities, states: base.states },
+      "remote.living_room_hypnotoad"
+    );
+    assert.equal(third.channelEntityId, "sensor.tivo_renamed");
+  });
 });
 
 describe("favoriteLabel and formatChannelSummary", () => {

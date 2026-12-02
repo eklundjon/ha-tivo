@@ -40,6 +40,64 @@ function channelSortKey(channel) {
   return [Number.isNaN(major) ? 999999 : major, Number.isNaN(minor) ? 0 : minor];
 }
 
+// Cache registry scans per hass.entities object reference (replaced only when
+// the entity registry changes) so unrelated state ticks stay O(1).
+const _registryScanCache = new WeakMap();
+
+function scanDeviceRegistry(entries, remoteEntityId) {
+  let byRemote = _registryScanCache.get(entries);
+  if (byRemote && byRemote.has(remoteEntityId)) {
+    return byRemote.get(remoteEntityId);
+  }
+
+  const remoteEntry = entries[remoteEntityId];
+  const deviceId = remoteEntry?.device_id;
+  if (!deviceId) {
+    return null;
+  }
+
+  let channelByKey = null;
+  let channelBySuffix = null;
+  let fallbackSensorId = null;
+  let recordingEntityId = null;
+  const buttonIds = [];
+
+  for (const [entityId, entry] of Object.entries(entries)) {
+    if (entry.device_id !== deviceId || entry.platform !== "tivo") continue;
+    if (entry.disabled_by) continue;
+    if (entityId.startsWith("sensor.")) {
+      if (entry.translation_key === "channel") {
+        channelByKey = entityId;
+      } else if (entityId.endsWith("_channel") && !channelBySuffix) {
+        channelBySuffix = entityId;
+      } else if (
+        !fallbackSensorId &&
+        entry.translation_key !== "disk_usage" &&
+        entry.translation_key !== "active_recordings" &&
+        entry.translation_key !== "scheduled_recordings"
+      ) {
+        fallbackSensorId = entityId;
+      }
+    } else if (entityId.startsWith("binary_sensor.") && !recordingEntityId) {
+      recordingEntityId = entityId;
+    } else if (entityId.startsWith("button.")) {
+      buttonIds.push(entityId);
+    }
+  }
+
+  const scanned = {
+    channelEntityId: channelByKey ?? channelBySuffix ?? fallbackSensorId,
+    recordingEntityId,
+    buttonIds,
+  };
+  if (!byRemote) {
+    byRemote = new Map();
+    _registryScanCache.set(entries, byRemote);
+  }
+  byRemote.set(remoteEntityId, scanned);
+  return scanned;
+}
+
 // Discover sibling TiVo entities belonging to the same device as remoteEntityId.
 export function discoverDeviceEntities(hass, remoteEntityId) {
   const result = {
@@ -51,28 +109,15 @@ export function discoverDeviceEntities(hass, remoteEntityId) {
 
   const entries = hass.entities;
   const states = hass.states ?? {};
-  const remoteEntry = entries?.[remoteEntityId];
-  const deviceId = remoteEntry?.device_id;
+  const scanned = entries ? scanDeviceRegistry(entries, remoteEntityId) : null;
 
-  if (deviceId && entries) {
-    let fallbackSensorId = null;
-    for (const [entityId, entry] of Object.entries(entries)) {
-      if (entry.device_id !== deviceId || entry.platform !== "tivo") continue;
-      if (entry.disabled_by) continue;
-      if (entityId.startsWith("sensor.")) {
-        if (entityId.endsWith("_channel")) {
-          result.channelEntityId = entityId;
-        } else if (!fallbackSensorId) {
-          fallbackSensorId = entityId;
-        }
-      } else if (entityId.startsWith("binary_sensor.") && !result.recordingEntityId) {
-        result.recordingEntityId = entityId;
-      } else if (entityId.startsWith("button.") && states[entityId]) {
+  if (scanned) {
+    result.channelEntityId = scanned.channelEntityId;
+    result.recordingEntityId = scanned.recordingEntityId;
+    for (const entityId of scanned.buttonIds) {
+      if (states[entityId]) {
         result.favoriteButtonIds.push(entityId);
       }
-    }
-    if (!result.channelEntityId && fallbackSensorId) {
-      result.channelEntityId = fallbackSensorId;
     }
   } else {
     const prefix = remoteEntityId.replace(/^remote\./, "");
