@@ -15,8 +15,10 @@ from homeassistant.components.media_player import (
     MediaPlayerState,
     MediaType,
 )
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TivoConfigEntry
@@ -80,6 +82,21 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the TiVo media player entity from a config entry."""
+    mind_coordinator = entry.runtime_data.mind_coordinator
+    if mind_coordinator is not None:
+        # Auto-enable an entity that was disabled by default before a MAK was added.
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id(
+            Platform.MEDIA_PLAYER, DOMAIN, f"{device_identifier(entry)}_media_player"
+        )
+        if entity_id is not None:
+            reg_entry = registry.async_get(entity_id)
+            if (
+                reg_entry is not None
+                and reg_entry.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            ):
+                registry.async_update_entity(entity_id, disabled_by=None)
+
     favorites = parse_favorites(entry.options)
     async_add_entities(
         [
@@ -87,7 +104,7 @@ async def async_setup_entry(
                 entry.runtime_data.coordinator,
                 entry,
                 favorites,
-                entry.runtime_data.mind_coordinator,
+                mind_coordinator,
             )
         ]
     )

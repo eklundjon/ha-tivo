@@ -71,6 +71,54 @@ async def test_media_player_disabled_by_default(
     assert hass.states.get(ENTITY_ID) is None
 
 
+async def test_media_player_auto_enabled_when_mak_added(
+    hass: HomeAssistant, setup_integration, mock_mind_client
+) -> None:
+    """Adding a MAK to a port-31339 entry auto-enables an integration-disabled media player."""
+    entry, client = setup_integration
+    ent_reg = er.async_get(hass)
+    assert ent_reg.async_get(ENTITY_ID).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(ENTITY_ID) is None
+
+    # Adding a MAK via entry update triggers reload and auto-enables the entity.
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MAK: MOCK_MAK}
+        )
+        await hass.async_block_till_done()
+
+    reg_entry = ent_reg.async_get(ENTITY_ID)
+    assert reg_entry is not None
+    assert reg_entry.disabled_by is None
+    assert hass.states.get(ENTITY_ID) is not None
+
+
+async def test_media_player_respects_user_disable_when_mak_added(
+    hass: HomeAssistant, setup_integration, mock_mind_client
+) -> None:
+    """Adding a MAK does not override an explicit user disable on the media player."""
+    entry, client = setup_integration
+    ent_reg = er.async_get(hass)
+    ent_reg.async_update_entity(ENTITY_ID, disabled_by=er.RegistryEntryDisabler.USER)
+
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MAK: MOCK_MAK}
+        )
+        await hass.async_block_till_done()
+
+    reg_entry = ent_reg.async_get(ENTITY_ID)
+    assert reg_entry is not None
+    assert reg_entry.disabled_by is er.RegistryEntryDisabler.USER
+    assert hass.states.get(ENTITY_ID) is None
+
+
 async def test_media_player_state_artwork_and_features(
     hass: HomeAssistant, mock_tivo_client, enable_media_player
 ) -> None:
