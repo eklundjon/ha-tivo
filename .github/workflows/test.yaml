@@ -20,3 +20,16 @@ jobs:
       min-name: "HA 2025.4 (minimum)"
       min-python: "3.13"
       min-phacc: "pytest-homeassistant-custom-component==0.13.236"   # HA 2025.4.4
+
+  js:
+    name: card JS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: node --test "tests/js/*.test.mjs"

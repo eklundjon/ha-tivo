@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  computeRenderSignature,
+  discoverDeviceEntities,
+  esc,
+  favoriteLabel,
+  formatChannelSummary,
+  isOwnRemoteEntity,
+  isTivoRemoteEntity,
+} from "../../custom_components/tivo/www/tivo-remote-card.js";
+
+function makeHass() {
+  return {
+    entities: {
+      "remote.living_room_hypnotoad": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "sensor.living_room_hypnotoad_channel": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "binary_sensor.living_room_hypnotoad_recording": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "button.living_room_hypnotoad_wgn": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "button.living_room_hypnotoad_abc_7": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "button.living_room_hypnotoad_disabled": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+        disabled_by: "user",
+      },
+      "remote.apple_tv": {
+        device_id: "dev-atv",
+        platform: "apple_tv",
+      },
+    },
+    states: {
+      "remote.living_room_hypnotoad": {
+        entity_id: "remote.living_room_hypnotoad",
+        state: "on",
+        attributes: { friendly_name: "Hypnotoad" },
+      },
+      "sensor.living_room_hypnotoad_channel": {
+        entity_id: "sensor.living_room_hypnotoad_channel",
+        state: "7.1",
+        attributes: {
+          reason: "LOCAL",
+          channel_name: "ABC 7",
+          entity_picture: "/local/abc7.png",
+        },
+      },
+      "binary_sensor.living_room_hypnotoad_recording": {
+        entity_id: "binary_sensor.living_room_hypnotoad_recording",
+        state: "off",
+        attributes: {},
+      },
+      "button.living_room_hypnotoad_wgn": {
+        entity_id: "button.living_room_hypnotoad_wgn",
+        state: "unknown",
+        attributes: { friendly_name: "Hypnotoad WGN", channel: "9.1" },
+      },
+      "button.living_room_hypnotoad_abc_7": {
+        entity_id: "button.living_room_hypnotoad_abc_7",
+        state: "unknown",
+        attributes: {
+          friendly_name: "Hypnotoad ABC 7",
+          channel: "7.1",
+          entity_picture: "/local/abc7.png",
+        },
+      },
+      "remote.apple_tv": {
+        entity_id: "remote.apple_tv",
+        state: "on",
+        attributes: { friendly_name: "Apple TV" },
+      },
+    },
+  };
+}
+
+describe("esc", () => {
+  it("escapes HTML special characters and nullish inputs", () => {
+    assert.equal(esc('<a title="x">&'), "&lt;a title=&quot;x&quot;&gt;&amp;");
+    assert.equal(esc(null), "");
+    assert.equal(esc(undefined), "");
+  });
+});
+
+describe("entity filters", () => {
+  it("filters TiVo remotes in the picker and strict card-picker suggestions", () => {
+    const hass = makeHass();
+    assert.equal(isTivoRemoteEntity(hass, hass.states["remote.living_room_hypnotoad"]), true);
+    assert.equal(isTivoRemoteEntity(hass, hass.states["remote.apple_tv"]), false);
+    assert.equal(
+      isTivoRemoteEntity(hass, hass.states["sensor.living_room_hypnotoad_channel"]),
+      false
+    );
+
+    assert.equal(isOwnRemoteEntity(hass, "remote.living_room_hypnotoad"), true);
+    assert.equal(isOwnRemoteEntity(hass, "remote.apple_tv"), false);
+    assert.equal(isOwnRemoteEntity(hass, "sensor.living_room_hypnotoad_channel"), false);
+  });
+
+  it("degrades gracefully in the picker when hass.entities is unavailable", () => {
+    const hass = { states: makeHass().states };
+    assert.equal(isTivoRemoteEntity(hass, hass.states["remote.apple_tv"]), true);
+    assert.equal(isOwnRemoteEntity(hass, "remote.apple_tv"), false);
+  });
+});
+
+describe("discoverDeviceEntities", () => {
+  it("finds sibling channel, recording, and sorted favorite buttons by device_id", () => {
+    const hass = makeHass();
+    const siblings = discoverDeviceEntities(hass, "remote.living_room_hypnotoad");
+    assert.equal(siblings.channelEntityId, "sensor.living_room_hypnotoad_channel");
+    assert.equal(siblings.recordingEntityId, "binary_sensor.living_room_hypnotoad_recording");
+    // Sorted numerically by channel (7.1 before 9.1), excluding disabled entities.
+    assert.deepEqual(siblings.favoriteButtonIds, [
+      "button.living_room_hypnotoad_abc_7",
+      "button.living_room_hypnotoad_wgn",
+    ]);
+  });
+
+  it("falls back to object_id prefix matching when hass.entities is absent", () => {
+    const hass = { states: makeHass().states };
+    const siblings = discoverDeviceEntities(hass, "remote.living_room_hypnotoad");
+    assert.equal(siblings.channelEntityId, "sensor.living_room_hypnotoad_channel");
+    assert.equal(siblings.recordingEntityId, "binary_sensor.living_room_hypnotoad_recording");
+    assert.deepEqual(siblings.favoriteButtonIds, [
+      "button.living_room_hypnotoad_abc_7",
+      "button.living_room_hypnotoad_wgn",
+    ]);
+  });
+});
+
+describe("favoriteLabel and formatChannelSummary", () => {
+  it("strips the device friendly-name prefix from favorite labels", () => {
+    const hass = makeHass();
+    assert.equal(
+      favoriteLabel(hass.states["button.living_room_hypnotoad_abc_7"], "Hypnotoad"),
+      "ABC 7"
+    );
+    assert.equal(
+      favoriteLabel({ attributes: { friendly_name: "PBS", channel: "11.1" } }, "Hypnotoad"),
+      "PBS"
+    );
+  });
+
+  it("formats live channel, idle, and offline summaries", () => {
+    const hass = makeHass();
+    assert.deepEqual(
+      formatChannelSummary(
+        hass.states["remote.living_room_hypnotoad"],
+        hass.states["sensor.living_room_hypnotoad_channel"]
+      ),
+      { text: "Ch 7.1 · ABC 7", logo: "/local/abc7.png", unavailable: false }
+    );
+    assert.deepEqual(
+      formatChannelSummary(
+        hass.states["remote.living_room_hypnotoad"],
+        { state: "unknown", attributes: {} }
+      ),
+      { text: "Menu / Idle", logo: null, unavailable: false }
+    );
+    assert.deepEqual(
+      formatChannelSummary(
+        { state: "unavailable", attributes: {} },
+        hass.states["sensor.living_room_hypnotoad_channel"]
+      ),
+      { text: "Offline", logo: null, unavailable: true }
+    );
+  });
+});
+
+describe("computeRenderSignature", () => {
+  it("ignores unrelated entity updates and changes on TiVo state updates", () => {
+    const hass = makeHass();
+    const cfg = { entity: "remote.living_room_hypnotoad" };
+    const sig1 = computeRenderSignature(hass, cfg, "");
+
+    hass.states["light.kitchen"] = { state: "on", attributes: {} };
+    assert.equal(computeRenderSignature(hass, cfg, ""), sig1);
+
+    hass.states["sensor.living_room_hypnotoad_channel"].state = "9.1";
+    assert.notEqual(computeRenderSignature(hass, cfg, ""), sig1);
+  });
+});

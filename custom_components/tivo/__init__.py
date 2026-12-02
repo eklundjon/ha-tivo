@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
+from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.loader import async_get_integration
 
+from .card_resources import async_register_card_resources, async_remove_card_resources
 from .client import TivoBusyError, TivoClient, TivoConnectionError
 from .const import CONF_MODEL, CONF_SW_VERSION, CONF_TSN, DEFAULT_PORT, DOMAIN, PLATFORMS
 from .coordinator import TivoCoordinator
 from .entity import device_identifier
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+_CARDS = [
+    ("/tivo/tivo-remote-card.js", "www/tivo-remote-card.js"),
+]
 
 
 @dataclass
@@ -25,6 +37,21 @@ class TivoRuntimeData:
 
 
 type TivoConfigEntry = ConfigEntry[TivoRuntimeData]
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register static card assets and Lovelace resources once at integration load."""
+    base = Path(__file__).parent
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(url, str(base / rel_path)) for url, rel_path in _CARDS]
+    )
+    integration = await async_get_integration(hass, DOMAIN)
+    version = integration.version or "dev"
+    card_urls = [f"{url}?v={version}" for url, _ in _CARDS]
+    await async_register_card_resources(hass, card_urls)
+    for url in card_urls:
+        add_extra_js_url(hass, url)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool:
@@ -92,3 +119,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> boo
     if unload_ok:
         await entry.runtime_data.client.stop()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> None:
+    """Remove dashboard resources once the last TiVo config entry is deleted."""
+    if not hass.config_entries.async_entries(DOMAIN):
+        await async_remove_card_resources(hass, [url for url, _ in _CARDS])

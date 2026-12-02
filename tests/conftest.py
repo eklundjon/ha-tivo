@@ -43,6 +43,16 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
+@pytest.fixture(autouse=True)
+def bypass_frontend_setup():
+    """Stub frontend setup and extra-JS registration (PHACC lacks frontend wheel)."""
+    with (
+        patch("homeassistant.components.frontend.async_setup", return_value=True),
+        patch("custom_components.tivo.add_extra_js_url"),
+    ):
+        yield
+
+
 @pytest.fixture
 def mock_tivo_client():
     """Return a MagicMock standing in for TivoClient."""

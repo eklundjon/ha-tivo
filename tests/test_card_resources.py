@@ -1,0 +1,152 @@
+"""Tests for bundled Lovelace card registration and cleanup (card_resources.py)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from homeassistant.components.lovelace.const import LOVELACE_DATA
+from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+import custom_components.tivo as integration
+from custom_components.tivo.card_resources import (
+    async_register_card_resources,
+    async_remove_card_resources,
+)
+from custom_components.tivo.const import DOMAIN
+
+CARD_PATH = "/tivo/tivo-remote-card.js"
+OTHER = {"res_type": "module", "url": "/hacsfiles/other-card/other-card.js"}
+
+
+def _urls(version: str) -> list[str]:
+    return [f"{CARD_PATH}?v={version}"]
+
+
+@pytest.fixture
+async def resources(hass: HomeAssistant):
+    """Return a real storage-mode Lovelace resource collection."""
+    assert await async_setup_component(hass, "lovelace", {})
+    return hass.data[LOVELACE_DATA].resources
+
+
+def _ours(resources) -> list[tuple[str, str]]:
+    return sorted(
+        (item["type"], item["url"])
+        for item in resources.async_items()
+        if item["url"].startswith("/tivo/")
+    )
+
+
+async def test_new_install_adds_module_resource(hass: HomeAssistant, resources) -> None:
+    """Registering creates one module resource and leaves other resources alone."""
+    await resources.async_create_item(OTHER)
+
+    await async_register_card_resources(hass, _urls("0.1.0"))
+
+    assert _ours(resources) == [("module", f"{CARD_PATH}?v=0.1.0")]
+    assert OTHER["url"] in [item["url"] for item in resources.async_items()]
+
+
+async def test_upgrade_updates_existing_entry_in_place(
+    hass: HomeAssistant, resources
+) -> None:
+    """Version bump updates the ?v= URL in place rather than recreating."""
+    await async_register_card_resources(hass, _urls("0.1.0rc1"))
+    ids = [item["id"] for item in resources.async_items()]
+
+    await async_register_card_resources(hass, _urls("0.1.0"))
+
+    assert _ours(resources) == [("module", f"{CARD_PATH}?v=0.1.0")]
+    assert [item["id"] for item in resources.async_items()] == ids
+
+
+async def test_same_version_writes_nothing(hass: HomeAssistant, resources) -> None:
+    """Re-running registration at the same version performs no storage writes."""
+    await async_register_card_resources(hass, _urls("0.1.0"))
+
+    with (
+        patch.object(resources, "async_create_item") as create,
+        patch.object(resources, "async_update_item") as update,
+        patch.object(resources, "async_delete_item") as delete,
+    ):
+        await async_register_card_resources(hass, _urls("0.1.0"))
+
+    create.assert_not_called()
+    update.assert_not_called()
+    delete.assert_not_called()
+
+
+async def test_duplicates_and_wrong_type_are_repaired(
+    hass: HomeAssistant, resources
+) -> None:
+    """Manual js-typed entries and stale duplicates collapse into one module entry."""
+    await resources.async_create_item({"res_type": "js", "url": f"{CARD_PATH}?v=0.0.1"})
+    await resources.async_create_item({"res_type": "module", "url": CARD_PATH})
+
+    await async_register_card_resources(hass, _urls("0.1.0"))
+
+    assert _ours(resources) == [("module", f"{CARD_PATH}?v=0.1.0")]
+
+
+async def test_yaml_mode_and_missing_lovelace_are_noops(hass: HomeAssistant) -> None:
+    """No-op cleanly when lovelace is absent or in read-only YAML mode."""
+    await async_register_card_resources(hass, _urls("0.1.0"))
+    await async_remove_card_resources(hass, _urls("0.1.0"))
+
+    assert await async_setup_component(
+        hass, "lovelace", {"lovelace": {"mode": "yaml", "resources": []}}
+    )
+    await async_register_card_resources(hass, _urls("0.1.0"))
+    assert hass.data[LOVELACE_DATA].resources.async_items() == []
+
+
+async def test_storage_failure_is_logged_not_raised(
+    hass: HomeAssistant, resources, caplog
+) -> None:
+    """Storage errors log warnings rather than failing integration setup or removal."""
+    with patch.object(
+        resources, "async_create_item", side_effect=RuntimeError("disk full")
+    ):
+        await async_register_card_resources(hass, _urls("0.1.0"))
+    assert "Couldn't add the TiVo card" in caplog.text
+
+    await async_register_card_resources(hass, _urls("0.1.0"))
+    with patch.object(
+        resources, "async_delete_item", side_effect=RuntimeError("disk full")
+    ):
+        await async_remove_card_resources(hass, [CARD_PATH])
+    assert "Couldn't remove the TiVo card" in caplog.text
+
+
+async def test_async_setup_registers_matching_static_and_extra_js(
+    hass: HomeAssistant, resources, monkeypatch
+) -> None:
+    """async_setup mounts the static path and aligns extra-JS and resource URLs."""
+    http_mock = MagicMock(async_register_static_paths=AsyncMock())
+    monkeypatch.setattr(hass, "http", http_mock)
+
+    with patch("custom_components.tivo.add_extra_js_url") as add_js:
+        assert await integration.async_setup(hass, {})
+
+    http_mock.async_register_static_paths.assert_awaited_once()
+    extra_urls = [call.args[1] for call in add_js.call_args_list]
+    assert extra_urls == [item["url"] for item in resources.async_items()]
+    assert extra_urls[0].startswith(f"{CARD_PATH}?v=")
+
+
+@pytest.mark.parametrize("another_box", [False, True])
+async def test_removing_last_entry_removes_card_resources(
+    hass: HomeAssistant, resources, another_box: bool
+) -> None:
+    """Deleting the last TiVo config entry cleans up the dashboard resource."""
+    await async_register_card_resources(hass, _urls("0.1.0"))
+    if another_box:
+        MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.90"}).add_to_hass(hass)
+    removed = MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.83"})
+
+    await integration.async_remove_entry(hass, removed)
+
+    assert bool(_ours(resources)) is another_box
