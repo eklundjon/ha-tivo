@@ -126,6 +126,12 @@
     },
     "tune_failed": {
       "message": "Could not tune TiVo to channel {channel}: {error}"
+    },
+    "invalid_source": {
+      "message": "Unknown TiVo screen '{source}'"
+    },
+    "unsupported_media_type": {
+      "message": "Unsupported media type '{media_type}'; TiVo supports 'channel'"
     }
   }
 }
