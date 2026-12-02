@@ -99,6 +99,18 @@
       "invalid_logo": "Enter an http(s) URL, a /local/... path, or leave blank."
     }
   },
+  "entity": {
+    "binary_sensor": {
+      "recording": {
+        "name": "Recording"
+      }
+    },
+    "sensor": {
+      "channel": {
+        "name": "Channel"
+      }
+    }
+  },
   "exceptions": {
     "cannot_connect": {
       "message": "Could not connect to TiVo at {host}:{port}"

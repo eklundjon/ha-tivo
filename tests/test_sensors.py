@@ -1,0 +1,127 @@
+"""Tests for TiVo channel sensor and recording binary sensor."""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.tivo.client import TivoState
+from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
+
+from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
+
+CHANNEL_ENTITY_ID = "sensor.hypnotoad_channel"
+RECORDING_ENTITY_ID = "binary_sensor.hypnotoad_recording"
+
+
+async def test_channel_sensor_and_recording_binary_sensor(
+    hass: HomeAssistant, mock_tivo_client
+) -> None:
+    """Channel sensor and recording binary sensor track CH_STATUS pushes and favorite logos."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=MOCK_NAME,
+        data=dict(MOCK_ENTRY_DATA),
+        options={
+            CONF_FAVORITES: [
+                {
+                    "id": "fav1",
+                    "name": "ABC 7",
+                    "channel": "7.1",
+                    "logo": "https://example.com/abc7.png",
+                },
+                {"id": "fav2", "name": "WGN", "channel": "9.1"},
+            ]
+        },
+        unique_id=MOCK_TSN,
+    )
+    entry.add_to_hass(hass)
+
+    with patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        ent_reg = er.async_get(hass)
+        assert ent_reg.async_get(CHANNEL_ENTITY_ID).unique_id == f"{MOCK_TSN}_channel"
+        assert ent_reg.async_get(RECORDING_ENTITY_ID).unique_id == f"{MOCK_TSN}_recording"
+
+        # Initial Live TV CH_STATUS 0007 0001 LOCAL -> matches ABC 7 with logo.
+        ch_state = hass.states.get(CHANNEL_ENTITY_ID)
+        assert ch_state is not None
+        assert ch_state.state == "7.1"
+        assert ch_state.attributes["reason"] == "LOCAL"
+        assert ch_state.attributes["channel_name"] == "ABC 7"
+        assert ch_state.attributes["entity_picture"] == "https://example.com/abc7.png"
+        assert "icon" not in ch_state.attributes
+
+        rec_state = hass.states.get(RECORDING_ENTITY_ID)
+        assert rec_state is not None
+        assert rec_state.state == STATE_OFF
+
+        # Channel changes to a favorite without a logo, and starts recording.
+        mock_tivo_client._callback(
+            TivoState(
+                connected=True,
+                channel="9.1",
+                reason="RECORDING",
+                recording=True,
+                last_raw_status="CH_STATUS 0009 0001 RECORDING",
+            )
+        )
+        await hass.async_block_till_done()
+
+        ch_state = hass.states.get(CHANNEL_ENTITY_ID)
+        assert ch_state.state == "9.1"
+        assert ch_state.attributes["reason"] == "RECORDING"
+        assert ch_state.attributes["channel_name"] == "WGN"
+        assert "entity_picture" not in ch_state.attributes
+        assert ch_state.attributes["icon"] == "mdi:television-box"
+        assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_ON
+
+        # Channel changes to a non-favorite channel.
+        mock_tivo_client._callback(
+            TivoState(
+                connected=True,
+                channel="11.1",
+                reason="REMOTE",
+                recording=False,
+                last_raw_status="CH_STATUS 0011 0001 REMOTE",
+            )
+        )
+        await hass.async_block_till_done()
+
+        ch_state = hass.states.get(CHANNEL_ENTITY_ID)
+        assert ch_state.state == "11.1"
+        assert "channel_name" not in ch_state.attributes
+        assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_OFF
+
+        # Disconnect -> both entities become unavailable.
+        mock_tivo_client._callback(TivoState(connected=False, channel="11.1", reason="REMOTE"))
+        await hass.async_block_till_done()
+        assert hass.states.get(CHANNEL_ENTITY_ID).state == STATE_UNAVAILABLE
+        assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_UNAVAILABLE
+
+
+async def test_sensors_unknown_before_first_ch_status(
+    hass: HomeAssistant, config_entry, mock_tivo_client
+) -> None:
+    """When connected outside Live TV (no CH_STATUS yet), both sensors report unknown."""
+    mock_tivo_client.state = TivoState(connected=True)
+
+    with patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        ch_state = hass.states.get(CHANNEL_ENTITY_ID)
+        assert ch_state is not None
+        assert ch_state.state == STATE_UNKNOWN
+        assert "reason" not in ch_state.attributes
+        assert ch_state.attributes["icon"] == "mdi:television-box"
+
+        rec_state = hass.states.get(RECORDING_ENTITY_ID)
+        assert rec_state is not None
+        assert rec_state.state == STATE_UNKNOWN
