@@ -112,6 +112,7 @@ class MindRecording:
     end_time: str | None = None
     duration: int | None = None
     percent_watched: int | None = None
+    collection_id: str | None = None
     image_url: str | None = None
 
 
@@ -127,6 +128,7 @@ class MindFolderItem:
     new_items: int = 0
     percent_watched: int | None = None
     start_time: str | None = None
+    collection_id: str | None = None
     is_suggestion: bool = False
 
     @property
@@ -196,6 +198,7 @@ class MindState:
                 duration=rec.duration,
                 channel=rec.channel,
                 call_sign=rec.call_sign,
+                collection_id=rec.collection_id,
                 image_url=rec.image_url,
             )
         if self.playback_type == "liveCache":
@@ -281,13 +284,55 @@ def _safe_int(value: Any) -> int | None:
         return None
 
 
+_TIVO_IMAGE_PREFIXES = (
+    "http://i.tivo.com/images-production/",
+    "https://i.tivo.com/images-production/",
+)
+_COLLECTION_IMAGE_CACHE_MAX = 256
+
+
+def _select_best_tivo_image(images: Any) -> str | None:
+    """Pick the highest-resolution TiVo CDN artwork URL (skipping 1x1 third-party VOD banners)."""
+    if not isinstance(images, list):
+        return None
+    best_url: str | None = None
+    best_area = -1
+    for img in images:
+        if not isinstance(img, dict):
+            continue
+        url = img.get("imageUrl")
+        if not isinstance(url, str) or not url.startswith(_TIVO_IMAGE_PREFIXES):
+            continue
+        width = _safe_int(img.get("width")) or 0
+        height = _safe_int(img.get("height")) or 0
+        if width < 100 or height < 75:
+            continue
+        area = width * height
+        if area > best_area:
+            best_area = area
+            best_url = url
+    if best_url is not None and best_url.startswith("http://i.tivo.com/"):
+        return "https://" + best_url[len("http://") :]
+    return best_url
+
+
 def _extract_image_url(obj: dict[str, Any]) -> str | None:
     images = obj.get("image")
     if not isinstance(images, list):
         return None
+    tivo_url = _select_best_tivo_image(images)
+    if tivo_url is not None:
+        return tivo_url
     for img in images:
-        if isinstance(img, dict) and isinstance(img.get("imageUrl"), str):
-            return img["imageUrl"]
+        if not isinstance(img, dict):
+            continue
+        url = img.get("imageUrl")
+        if not isinstance(url, str):
+            continue
+        width = _safe_int(img.get("width"))
+        if width is not None and width < 100:
+            continue
+        return url
     return None
 
 
@@ -369,6 +414,7 @@ def _parse_recording(obj: dict[str, Any]) -> MindRecording | None:
         end_time=str(obj.get("actualEndTime") or obj.get("scheduledEndTime") or "") or None,
         duration=_safe_int(obj.get("duration")),
         percent_watched=_safe_int(obj.get("percentWatched")),
+        collection_id=str(obj["collectionId"]) if obj.get("collectionId") else None,
         image_url=_extract_image_url(obj),
     )
 
@@ -394,6 +440,7 @@ def _parse_folder_item(obj: dict[str, Any]) -> MindFolderItem | None:
         new_items=_safe_int(obj.get("newItems")) or 0,
         percent_watched=_safe_int(obj.get("percentWatched")),
         start_time=str(obj["startTime"]) if obj.get("startTime") else None,
+        collection_id=str(obj["collectionId"]) if obj.get("collectionId") else None,
         is_suggestion=is_suggestion,
     )
 
@@ -579,6 +626,8 @@ class TivoMindClient:
         self._stopping = False
         self._unavailable_logged = False
         self._last_playback_notify = 0.0
+        self._collection_images: dict[str, str | None] = {}
+        self._collection_image_inflight: dict[str, asyncio.Future[str | None]] = {}
         self._state = MindState()
 
     @property
@@ -986,7 +1035,17 @@ class TivoMindClient:
         tuners = _parse_tuner_states(body)
         if not tuners:
             return
-        self._update_state(tuners=tuners)
+        enriched: list[MindTunerState] = []
+        for tuner in tuners:
+            prog = tuner.program
+            if prog is not None and prog.image_url is None and prog.collection_id:
+                cached = self._collection_images.get(prog.collection_id)
+                if cached:
+                    prog = replace(prog, image_url=cached)
+                    tuner = replace(tuner, program=prog)
+            enriched.append(tuner)
+        self._update_state(tuners=tuple(enriched))
+        self._maybe_spawn_current_program_image()
 
     def _handle_whatson_event(self, body: dict[str, Any]) -> None:
         items = body.get("whatsOn")
@@ -1020,6 +1079,49 @@ class TivoMindClient:
 
         if playback_type == "recording" and rec_id is not None and playing_rec is None:
             self._spawn_bg(self._fetch_playing_recording(rec_id))
+        elif playback_type == "liveCache":
+            self._maybe_spawn_current_program_image()
+
+    def _maybe_spawn_current_program_image(self) -> None:
+        prog = self._state.current_program
+        if (
+            prog is not None
+            and prog.image_url is None
+            and prog.collection_id
+            and prog.collection_id not in self._collection_images
+            and self.connected
+        ):
+            self._spawn_bg(self._resolve_now_playing_image(prog.collection_id))
+
+    async def _resolve_now_playing_image(self, collection_id: str) -> None:
+        image_url = await self.async_get_collection_image(collection_id)
+        if not image_url:
+            return
+        updated_tuners = list(self._state.tuners)
+        tuners_changed = False
+        for idx, tuner in enumerate(updated_tuners):
+            prog = tuner.program
+            if (
+                prog is not None
+                and prog.collection_id == collection_id
+                and prog.image_url != image_url
+            ):
+                updated_tuners[idx] = replace(
+                    tuner, program=replace(prog, image_url=image_url)
+                )
+                tuners_changed = True
+        changes: dict[str, Any] = {}
+        if tuners_changed:
+            changes["tuners"] = tuple(updated_tuners)
+        rec = self._state.playing_recording
+        if (
+            rec is not None
+            and rec.collection_id == collection_id
+            and rec.image_url != image_url
+        ):
+            changes["playing_recording"] = replace(rec, image_url=image_url)
+        if changes:
+            self._update_state(**changes)
 
     async def _fetch_playing_recording(self, recording_id: str) -> None:
         if not self.connected or not self._state.body_id:
@@ -1039,8 +1141,57 @@ class TivoMindClient:
         if not isinstance(recs, list) or not recs or not isinstance(recs[0], dict):
             return
         parsed = _parse_recording(recs[0])
-        if parsed is not None and self._state.playing_recording_id == recording_id:
+        if parsed is None:
+            return
+        if parsed.image_url is None and parsed.collection_id:
+            image_url = await self.async_get_collection_image(parsed.collection_id)
+            if image_url:
+                parsed = replace(parsed, image_url=image_url)
+        if self._state.playing_recording_id == recording_id:
             self._update_state(playing_recording=parsed)
+
+    async def async_get_collection_image(self, collection_id: str) -> str | None:
+        """Resolve and cache the best TiVo CDN artwork URL for a collectionId."""
+        if not collection_id:
+            return None
+        if collection_id in self._collection_images:
+            return self._collection_images[collection_id]
+        if not self.connected or not self._state.body_id:
+            return None
+
+        existing = self._collection_image_inflight.get(collection_id)
+        if existing is not None:
+            return await existing
+
+        fut: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._collection_image_inflight[collection_id] = fut
+        try:
+            resp = await self._call_checked(
+                "collectionSearch",
+                {
+                    "bodyId": self._state.body_id,
+                    "collectionId": collection_id,
+                    "levelOfDetail": "high",
+                },
+            )
+        except TivoMindError:
+            self._collection_image_inflight.pop(collection_id, None)
+            if not fut.done():
+                fut.set_result(None)
+            return None
+
+        image_url: str | None = None
+        cols = resp.get("collection")
+        if isinstance(cols, list) and cols and isinstance(cols[0], dict):
+            image_url = _select_best_tivo_image(cols[0].get("image"))
+
+        if len(self._collection_images) >= _COLLECTION_IMAGE_CACHE_MAX:
+            self._collection_images.pop(next(iter(self._collection_images)))
+        self._collection_images[collection_id] = image_url
+        self._collection_image_inflight.pop(collection_id, None)
+        if not fut.done():
+            fut.set_result(image_url)
+        return image_url
 
     def _handle_playback_event(self, body: dict[str, Any]) -> None:
         if body.get("type") != "videoPlaybackInfoEvent":
@@ -1169,7 +1320,7 @@ class TivoMindClient:
                 "maxStartTime": max_start,
                 "orderBy": ["channelNumber"],
                 "count": page_size,
-                "levelOfDetail": "low",
+                "levelOfDetail": "medium",
             }
             if offset > 0:
                 payload["offset"] = offset

@@ -554,6 +554,13 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
             title = f"{ch.channel} {label}"
             if prog is not None:
                 title = f"{title} - {prog.title}"
+            thumbnail = (fav.logo or None) if fav is not None else None
+            if thumbnail is None and prog is not None and prog.collection_id:
+                thumbnail = self.get_browse_image_url(
+                    MediaType.CHANNEL,
+                    ch.channel,
+                    media_image_id=prog.collection_id,
+                )
             children.append(
                 BrowseMedia(
                     media_class=MediaClass.CHANNEL,
@@ -562,7 +569,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                     title=title,
                     can_play=True,
                     can_expand=False,
-                    thumbnail=(fav.logo or None) if fav is not None else None,
+                    thumbnail=thumbnail,
                 )
             )
 
@@ -593,6 +600,15 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
         children: list[BrowseMedia] = []
         for item in items:
             if item.is_folder:
+                thumbnail = (
+                    self.get_browse_image_url(
+                        "folder",
+                        item.folder_item_id,
+                        media_image_id=item.collection_id,
+                    )
+                    if item.collection_id
+                    else None
+                )
                 children.append(
                     BrowseMedia(
                         media_class=MediaClass.DIRECTORY,
@@ -601,9 +617,19 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                         title=f"{item.title} ({item.item_count})",
                         can_play=False,
                         can_expand=True,
+                        thumbnail=thumbnail,
                     )
                 )
             elif item.child_recording_id:
+                thumbnail = (
+                    self.get_browse_image_url(
+                        MediaType.VIDEO,
+                        item.child_recording_id,
+                        media_image_id=item.collection_id,
+                    )
+                    if item.collection_id
+                    else None
+                )
                 children.append(
                     BrowseMedia(
                         media_class=MediaClass.VIDEO,
@@ -612,6 +638,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                         title=item.title,
                         can_play=True,
                         can_expand=False,
+                        thumbnail=thumbnail,
                     )
                 )
 
@@ -624,3 +651,19 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
             can_expand=True,
             children=children,
         )
+
+    async def async_get_browse_image(
+        self,
+        media_content_type: MediaType | str,
+        media_content_id: str,
+        media_image_id: str | None = None,
+    ) -> tuple[bytes | None, str | None]:
+        """Lazily resolve and proxy TiVo collection artwork for Media Browser items."""
+        if not media_image_id or self._mind_coordinator is None:
+            return (None, None)
+        url = await self._mind_coordinator.client.async_get_collection_image(
+            media_image_id
+        )
+        if not url:
+            return (None, None)
+        return await self._async_fetch_image(url)

@@ -553,11 +553,19 @@ async def test_media_player_browse_media(
         return_value=[
             (
                 MindChannel("7.1", "7-1", "KTBCDT"),
-                MindProgram(title="Good Day Austin", channel="7.1"),
+                MindProgram(
+                    title="Good Day Austin",
+                    channel="7.1",
+                    collection_id="tivo:cl.700",
+                ),
             ),
             (
                 MindChannel("36.1", "36-1", "KXANDT"),
-                MindProgram(title="Today Show", channel="36.1"),
+                MindProgram(
+                    title="Today Show",
+                    channel="36.1",
+                    collection_id="tivo:cl.360",
+                ),
             ),
         ]
     )
@@ -571,13 +579,32 @@ async def test_media_player_browse_media(
                     item_count=942,
                     is_suggestion=True,
                 ),
-                MindFolderItem("tivo:rf.100", "NFL Playoff", folder_type="series", item_count=3),
-                MindFolderItem("tivo:rf.200", "Parade", child_recording_id="tivo:rc.200"),
+                MindFolderItem(
+                    "tivo:rf.100",
+                    "NFL Playoff",
+                    folder_type="series",
+                    item_count=3,
+                    collection_id="tivo:cl.100",
+                ),
+                MindFolderItem(
+                    "tivo:rf.200",
+                    "Parade",
+                    child_recording_id="tivo:rc.200",
+                    collection_id="tivo:cl.200",
+                ),
             ],
             [
-                MindFolderItem("tivo:rf.101", "Super Bowl LX", child_recording_id="tivo:rc.101"),
+                MindFolderItem(
+                    "tivo:rf.101",
+                    "Super Bowl LX",
+                    child_recording_id="tivo:rc.101",
+                    collection_id="tivo:cl.100",
+                ),
             ],
         ]
+    )
+    mock_mind_client.async_get_collection_image = AsyncMock(
+        return_value="https://i.tivo.com/images-production/collection/100/banner_360x270.jpg"
     )
 
     with (
@@ -594,26 +621,51 @@ async def test_media_player_browse_media(
         assert [c.media_content_id for c in root.children] == ["live", "my_shows"]
 
         live = await entity.async_browse_media("live", "live")
-        # Configured favorite 36.1 is sorted ahead of non-favorite 7.1
+        # Configured favorite 36.1 keeps its local logo; non-favorite 7.1 gets browse proxy URL.
         assert [c.media_content_id for c in live.children] == ["36.1", "7.1"]
         assert live.children[0].title == "36.1 NBC 36 - Today Show"
         assert live.children[0].thumbnail == "/local/tivo/nbc.png"
         assert live.children[1].title == "7.1 KTBCDT - Good Day Austin"
+        assert live.children[1].thumbnail is not None
+        assert "/api/media_player_proxy/" in live.children[1].thumbnail
+        assert "media_image_id=tivo:cl.700" in live.children[1].thumbnail
 
         shows = await entity.async_browse_media("my_shows", "my_shows")
-        # Suggestions sorted last
+        # Suggestions sorted last; folders and recordings with collectionId get proxy URLs.
         assert [c.media_content_id for c in shows.children] == [
             "tivo:rf.100",
             "tivo:rc.200",
             "tivo:rf.0",
         ]
         assert shows.children[0].can_expand is True
+        assert shows.children[0].thumbnail is not None
+        assert "media_image_id=tivo:cl.100" in shows.children[0].thumbnail
         assert shows.children[1].can_play is True
+        assert shows.children[1].thumbnail is not None
+        assert shows.children[2].thumbnail is None
 
         folder = await entity.async_browse_media("folder", "tivo:rf.100")
         assert len(folder.children) == 1
         assert folder.children[0].media_content_id == "tivo:rc.101"
         assert folder.children[0].media_content_type == MediaType.VIDEO
+        assert folder.children[0].thumbnail is not None
+
+        # async_get_browse_image resolves collectionId and proxies via _async_fetch_image.
+        with patch.object(
+            entity,
+            "_async_fetch_image",
+            new=AsyncMock(return_value=(b"\xff\xd8fakejpeg", "image/jpeg")),
+        ) as mock_fetch:
+            img_bytes, img_mime = await entity.async_get_browse_image(
+                "folder", "tivo:rf.100", "tivo:cl.100"
+            )
+        assert img_bytes == b"\xff\xd8fakejpeg"
+        assert img_mime == "image/jpeg"
+        mock_mind_client.async_get_collection_image.assert_awaited_once_with("tivo:cl.100")
+        mock_fetch.assert_awaited_once_with(
+            "https://i.tivo.com/images-production/collection/100/banner_360x270.jpg"
+        )
+        assert await entity.async_get_browse_image("folder", "tivo:rf.0", None) == (None, None)
 
         with pytest.raises(BrowseError):
             await entity.async_browse_media("other", "unknown_node")

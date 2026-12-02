@@ -171,6 +171,7 @@ def mock_mind_client():
     client.async_get_channels = AsyncMock(return_value=[])
     client.async_get_grid_now = AsyncMock(return_value=[])
     client.async_get_folder_items = AsyncMock(return_value=[])
+    client.async_get_collection_image = AsyncMock(return_value=None)
     client.async_play_recording = AsyncMock()
     client.async_seek = AsyncMock()
     client.async_refresh_periodic = AsyncMock()

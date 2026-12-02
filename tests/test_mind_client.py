@@ -868,3 +868,122 @@ async def test_initial_scheduled_refresh_error_keeps_session_connected() -> None
         assert len(channels) == 1
     finally:
         await client.stop()
+
+
+async def test_collection_image_resolution_filtering_and_caching() -> None:
+    """collectionSearch filters out 1x1 third-party VOD banners, upgrades to HTTPS, and caches."""
+    base_handler = _default_rpc_handler()
+    collection_calls: list[str] = []
+
+    def _handler(
+        headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket
+    ) -> dict[str, Any] | None:
+        if headers.get("RequestType") == "collectionSearch":
+            cid = str(body.get("collectionId", ""))
+            collection_calls.append(cid)
+            if cid == "tivo:cl.515":
+                return {
+                    "type": "collectionList",
+                    "collection": [
+                        {
+                            "collectionId": cid,
+                            "image": [
+                                {
+                                    "imageUrl": "http://atlanticbbpubfevip.pa.vod.atlanticbb.net:8080/bad.bmp",
+                                    "width": 1,
+                                    "height": 1,
+                                },
+                                {
+                                    "imageUrl": "http://i.tivo.com/images-production/collection/515/small_100x75.jpg",
+                                    "width": 100,
+                                    "height": 75,
+                                },
+                                {
+                                    "imageUrl": "http://i.tivo.com/images-production/collection/515/banner_360x270.jpg",
+                                    "width": 360,
+                                    "height": 270,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            return {"type": "collectionList", "collection": [{"collectionId": cid, "image": []}]}
+        if (
+            headers.get("RequestType") == "recordingSearch"
+            and body.get("recordingId") == ["tivo:rc.77"]
+        ):
+            return {
+                "type": "recordingList",
+                "recording": [
+                    {
+                        "recordingId": "tivo:rc.77",
+                        "title": "Super Bowl",
+                        "collectionId": "tivo:cl.515",
+                        "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                        "duration": 3600,
+                    }
+                ],
+            }
+        return base_handler(headers, body, ws)
+
+    ws = FakeWebSocket(_handler)
+    session = FakeSession([ws])
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+    try:
+        for _ in range(100):
+            if client.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert client.connected is True
+
+        # Concurrent lookups for the same collectionId deduplicate to a single RPC.
+        url1, url2 = await asyncio.gather(
+            client.async_get_collection_image("tivo:cl.515"),
+            client.async_get_collection_image("tivo:cl.515"),
+        )
+        expected = "https://i.tivo.com/images-production/collection/515/banner_360x270.jpg"
+        assert url1 == expected
+        assert url2 == expected
+        assert collection_calls == ["tivo:cl.515"]
+
+        # Subsequent lookup hits cache (no extra RPC).
+        assert await client.async_get_collection_image("tivo:cl.515") == expected
+        assert collection_calls == ["tivo:cl.515"]
+
+        # Empty collection caches None so it isn't queried again.
+        assert await client.async_get_collection_image("tivo:cl.empty") is None
+        assert await client.async_get_collection_image("tivo:cl.empty") is None
+        assert collection_calls == ["tivo:cl.515", "tivo:cl.empty"]
+
+        # Playing a recording with collectionId resolves artwork onto current_program.
+        monitor_ids = {
+            h["RequestType"]: int(h["RpcId"])
+            for h, _ in ws.sent
+            if h.get("ResponseCount") == "multiple"
+        }
+        ws.push_response(
+            monitor_ids["whatsOnSearch"],
+            {
+                "type": "whatsOnList",
+                "whatsOn": [{"playbackType": "recording", "recordingId": "tivo:rc.77"}],
+            },
+            is_final=False,
+        )
+        for _ in range(50):
+            if (
+                client.state.current_program is not None
+                and client.state.current_program.image_url == expected
+            ):
+                break
+            await asyncio.sleep(0.01)
+        assert client.state.current_program is not None
+        assert client.state.current_program.image_url == expected
+    finally:
+        await client.stop()
