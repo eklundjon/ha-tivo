@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
+    OptionsFlow,
 )
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, Platform
 from homeassistant.core import callback
@@ -310,7 +310,7 @@ def _validate_favorite_input(
     return name, channel, logo, errors
 
 
-class TivoOptionsFlow(OptionsFlowWithReload):
+class TivoOptionsFlow(OptionsFlow):
     """Manage favorite channels for a TiVo config entry."""
 
     def __init__(self) -> None:

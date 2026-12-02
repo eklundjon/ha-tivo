@@ -132,8 +132,8 @@ Anti-pattern to avoid: never model momentary remote keys as `switch` entities.
   - `user` step: `host` (required), `name` (optional default "TiVo"). Tests TCP connection before creating the entry.
   - `zeroconf` step: matches `_tivo-remote._tcp.local.`, uses `TSN` as `unique_id` (falling back to normalized host/MAC for manual setup if no TSN is available), updates `CONF_HOST` automatically if the IP changes (`_abort_if_unique_id_configured(updates=...)`), and captures `platform`/`swversion` for `DeviceInfo`.
   - `reconfigure` step: lets a user change `host` (or `name`) via `_get_reconfigure_entry()` and `async_update_reload_and_abort()` without losing favorites or entity history.
-- **Options flow (`OptionsFlowWithReload`):**
-  - Uses `OptionsFlowWithReload` (not `ConfigSubentryFlow`, so every favorite button stays on the single TiVo device card; ADR-010). Do not pass `config_entry` to `__init__` or assign `self.config_entry` (removed in HA 2025.12).
+- **Options flow (`OptionsFlow` + update-listener reload):**
+  - Uses `OptionsFlow` with `entry.add_update_listener` reload (rather than `OptionsFlowWithReload`, which wasn't in HA 2025.4, and rather than `ConfigSubentryFlow`, so every favorite button stays on the single TiVo device card; ADR-010). Do not pass `config_entry` to `__init__` or assign `self.config_entry` (removed in HA 2025.12).
   - Menu loop supporting **add**, **edit**, and **remove** for favorites. Each favorite is `{ id, name, channel, logo }`:
     - `id`: stable identifier used for the button's `unique_id`.
     - `channel`: string, not int (OTA `major.minor`, e.g. `"7.1"`).

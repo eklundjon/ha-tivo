@@ -67,6 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop)
     )
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
     entry.runtime_data = TivoRuntimeData(client=client, coordinator=coordinator)
 
@@ -74,6 +75,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
+
+
+async def _async_reload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> None:
+    """Reload the config entry when options (favorites) change."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool:
