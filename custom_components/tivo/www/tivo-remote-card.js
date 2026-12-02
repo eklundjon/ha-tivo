@@ -379,6 +379,10 @@ const STYLES = `
     padding: 3px;
     box-sizing: border-box;
   }
+  .status-logo:has(img) {
+    background: rgba(241, 245, 249, 0.92);
+    padding: 2px;
+  }
   .status-logo img {
     width: 100%;
     height: 100%;
@@ -933,9 +937,13 @@ const STYLES = `
     text-align: center;
   }
   .fav-logo {
-    height: 26px;
+    height: 36px;
     max-width: 56px;
     object-fit: contain;
+    background: rgba(241, 245, 249, 0.92);
+    border-radius: 8px;
+    padding: 3px;
+    box-sizing: border-box;
   }
   .fav-ch {
     font-size: 0.9rem;

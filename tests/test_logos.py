@@ -1,0 +1,263 @@
+"""Tests for Wikimedia/Wikidata channel logo lookup and local caching."""
+
+from __future__ import annotations
+
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import aiohttp
+from homeassistant.core import HomeAssistant
+from PIL import Image
+
+from custom_components.tivo.favorites import Favorite
+from custom_components.tivo.logos import (
+    LogoMatch,
+    _pick_current_p154_filename,
+    async_download_logo,
+    async_find_logos,
+    build_search_candidates,
+    normalize_logo_square_png,
+    normalize_network_name,
+    strip_callsign,
+)
+from custom_components.tivo.mind_client import MindChannel
+
+
+class _FakeResponse:
+    def __init__(
+        self,
+        *,
+        status: int = 200,
+        json_data: Any = None,
+        body: bytes = b"",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.status = status
+        self._json = json_data
+        self._body = body
+        self.headers = headers or {}
+
+    async def __aenter__(self) -> _FakeResponse:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        return None
+
+    async def json(self) -> Any:
+        return self._json
+
+    async def read(self) -> bytes:
+        return self._body
+
+
+class _FakeSession:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+        self.calls.append((url, kwargs))
+        return self._handler(url, kwargs)
+
+
+def test_callsign_and_candidate_building() -> None:
+    """Callsign stripping, affiliate aliasing, and subchannel ordering work cleanly."""
+    assert strip_callsign("KTBCDT") == "KTBC"
+    assert strip_callsign("KXANDT2") == "KXAN"
+    assert strip_callsign("KEYE-TV") == "KEYE"
+    assert normalize_network_name("Fox Affiliate") == "Fox Broadcasting Company"
+    assert normalize_network_name("ABC Affiliate") == "American Broadcasting Company"
+
+    # Primary .1 channel tries station callsign first, then normalized affiliate.
+    primary = build_search_candidates(
+        "KTBCDT",
+        "7.1",
+        MindChannel("7.1", "7-1", "KTBCDT", affiliate="Fox Affiliate"),
+    )
+    assert primary[:2] == ["KTBC", "Fox Broadcasting Company"]
+
+    # Subchannel (.2) skips parent callsign and searches multicast network affiliate directly.
+    sub = build_search_candidates(
+        "Cozi TV",
+        "36.2",
+        MindChannel("36.2", "36-2", "KXANDT2", affiliate="Cozi TV"),
+    )
+    assert sub == ["Cozi TV"]
+    assert "KXAN" not in sub
+
+    # Without Mind WS, labels like "ABC 24" expand the leading network alias.
+    manual = build_search_candidates("ABC 24", "24.1", None)
+    assert "American Broadcasting Company" in manual
+
+
+def test_pick_current_p154_filename_prefers_active_and_preferred_rank() -> None:
+    """P154 selector skips deprecated/historical logos and picks current preferred rank."""
+    claims = [
+        {
+            "rank": "normal",
+            "mainsnak": {"datavalue": {"value": "PBS logo 1970.svg"}},
+            "qualifiers": {"P582": [{"datavalue": {"value": {"time": "+1984-00-00T00:00:00Z"}}}]},
+        },
+        {
+            "rank": "deprecated",
+            "mainsnak": {"datavalue": {"value": "PBS_bad.svg"}},
+        },
+        {
+            "rank": "preferred",
+            "mainsnak": {"datavalue": {"value": "PBS logo 2019.svg"}},
+            "qualifiers": {"P580": [{"datavalue": {"value": {"time": "+2019-11-04T00:00:00Z"}}}]},
+        },
+    ]
+    assert _pick_current_p154_filename(claims) == "PBS logo 2019.svg"
+
+    # Without preferred rank, prefers claims without an end-time (P582) and latest start-time.
+    normal_only = [
+        {
+            "rank": "normal",
+            "mainsnak": {"datavalue": {"value": "CW_2006.svg"}},
+            "qualifiers": {"P582": [{"datavalue": {"value": {"time": "+2024-01-01T00:00:00Z"}}}]},
+        },
+        {
+            "rank": "normal",
+            "mainsnak": {"datavalue": {"value": "CW_2024.svg"}},
+            "qualifiers": {"P580": [{"datavalue": {"value": {"time": "+2024-01-15T00:00:00Z"}}}]},
+        },
+    ]
+    assert _pick_current_p154_filename(normal_only) == "CW_2024.svg"
+    assert _pick_current_p154_filename([]) is None
+
+
+async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path) -> None:
+    """async_find_logos resolves missing logos via Wikidata/Commons and downloads PNG locally."""
+
+    def _handler(url: str, kwargs: dict[str, Any]) -> _FakeResponse:
+        params = kwargs.get("params") or {}
+        if "wikidata.org" in url and params.get("action") == "wbsearchentities":
+            q = params.get("search", "")
+            if q == "Fox Broadcasting Company":
+                return _FakeResponse(
+                    json_data={
+                        "search": [
+                            {"id": "Q166419", "description": "American television network"}
+                        ]
+                    }
+                )
+            return _FakeResponse(json_data={"search": []})
+        if "wikidata.org" in url and params.get("action") == "wbgetentities":
+            return _FakeResponse(
+                json_data={
+                    "entities": {
+                        "Q166419": {
+                            "labels": {"en": {"value": "Fox Broadcasting Company"}},
+                            "claims": {
+                                "P154": [
+                                    {
+                                        "rank": "preferred",
+                                        "mainsnak": {
+                                            "datavalue": {"value": "Fox logo 2019.svg"}
+                                        },
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            )
+        if "commons.wikimedia.org" in url:
+            return _FakeResponse(
+                json_data={
+                    "query": {
+                        "pages": {
+                            "1": {
+                                "imageinfo": [
+                                    {
+                                        "thumburl": "https://thumb.wikimedia.org/fox_256.png",
+                                        "url": "https://upload.wikimedia.org/fox.svg",
+                                        "mime": "image/svg+xml",
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            )
+        if url == "https://thumb.wikimedia.org/fox_256.png":
+            return _FakeResponse(
+                status=200,
+                body=b"\x89PNG\r\n\x1a\nfake-png",
+                headers={"Content-Type": "image/png"},
+            )
+        return _FakeResponse(status=404)
+
+    session = _FakeSession(_handler)
+    favs = [
+        Favorite("fav111111", "KTBCDT", "7.1", logo=""),
+        Favorite("fav222222", "Already Has Logo", "9.1", logo="/local/existing.png"),
+    ]
+    chans = {"7.1": MindChannel("7.1", "7-1", "KTBCDT", affiliate="Fox Affiliate")}
+
+    with patch("custom_components.tivo.logos._POLITE_DELAY_SECS", 0):
+        matches = await async_find_logos(session, favs, chans)
+
+    assert len(matches) == 1
+    match = matches[0]
+    assert match.favorite_id == "fav111111"
+    assert match.source_label == "Fox Broadcasting Company"
+    assert match.filename == "Fox logo 2019.svg"
+    assert match.image_url == "https://thumb.wikimedia.org/fox_256.png"
+
+    # Download saves into config/tivo/logos/ and returns /tivo/logos/...
+    with patch.object(
+        hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
+    ):
+        local_url = await async_download_logo(hass, session, match)
+
+    assert local_url is not None
+    assert local_url.startswith("/tivo/logos/ktbcdt_")
+    assert local_url.endswith(".png")
+    saved_file = tmp_path / "tivo" / "logos" / Path(local_url).name
+    assert saved_file.read_bytes() == b"\x89PNG\r\n\x1a\nfake-png"
+
+    # Download handles HTTP errors and bad MIME types cleanly.
+    bad_match = LogoMatch("id1", "Bad", "5.1", "Bad", "bad.png", "https://thumb.wikimedia.org/404")
+    assert await async_download_logo(hass, session, bad_match) is None
+
+    def _error_handler(_url: str, _kwargs: dict[str, Any]) -> _FakeResponse:
+        raise aiohttp.ClientConnectionError("down")
+
+    assert await async_download_logo(hass, _FakeSession(_error_handler), match) is None
+
+
+def test_normalize_logo_square_png_pads_wide_and_preserves_square() -> None:
+    """Wide logos are centered inside HA's circular badge; square logos fill edge-to-edge."""
+    # Wide 330x110 banner (like KXAN / FOX)
+    wide_buf = BytesIO()
+    Image.new("RGBA", (330, 110), (10, 20, 30, 255)).save(wide_buf, format="PNG")
+    normalized_wide = normalize_logo_square_png(wide_buf.getvalue())
+    assert normalized_wide is not None
+    with Image.open(BytesIO(normalized_wide)) as out_wide:
+        assert out_wide.size == (256, 256)
+        assert out_wide.mode == "RGBA"
+        # Top and bottom edges must be transparent padding; center pixel must be opaque.
+        assert out_wide.getpixel((128, 0))[3] == 0
+        assert out_wide.getpixel((128, 255))[3] == 0
+        assert out_wide.getpixel((128, 128))[3] == 255
+        # All 4 corners of the non-transparent bbox must sit inside the inscribed circle (r=128).
+        left, top, right, bottom = out_wide.getbbox()
+        for x in (left, right - 1):
+            for y in (top, bottom - 1):
+                assert ((x - 128) ** 2 + (y - 128) ** 2) ** 0.5 < 126
+
+    # Near-square 330x330 badge (like ABC) fills the 256x256 square edge-to-edge.
+    sq_buf = BytesIO()
+    Image.new("RGBA", (330, 330), (200, 0, 0, 255)).save(sq_buf, format="PNG")
+    normalized_sq = normalize_logo_square_png(sq_buf.getvalue())
+    assert normalized_sq is not None
+    with Image.open(BytesIO(normalized_sq)) as out_sq:
+        assert out_sq.size == (256, 256)
+        assert out_sq.getbbox() == (0, 0, 256, 256)
+
+    # Non-decodable bytes return None so raw fallback applies cleanly.
+    assert normalize_logo_square_png(b"not an image") is None

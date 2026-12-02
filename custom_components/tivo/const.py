@@ -9,6 +9,12 @@ DEFAULT_NAME = "TiVo"
 DEFAULT_PORT = 31339
 DEFAULT_MIND_PORT = 1502
 
+# On-disk cache for Wikimedia channel logos, served from the integration's own
+# static path rather than the user's config/www (/local).
+LOGO_CACHE_DIR_NAME = "tivo"
+LOGO_CACHE_SUBDIR = "logos"
+LOGO_CACHE_URL_BASE = "/tivo/logos"
+
 CONF_MAK = "mak"
 CONF_FAVORITES = "favorites"
 CONF_FAVORITE_CHANNEL = "channel"

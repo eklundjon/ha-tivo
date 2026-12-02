@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -122,16 +123,24 @@ async def test_storage_failure_is_logged_not_raised(
 
 
 async def test_async_setup_registers_matching_static_and_extra_js(
-    hass: HomeAssistant, resources, monkeypatch
+    hass: HomeAssistant, resources, monkeypatch, tmp_path: Path
 ) -> None:
-    """async_setup mounts the static path and aligns extra-JS and resource URLs."""
+    """async_setup mounts static card and logo cache paths and aligns resource URLs."""
     http_mock = MagicMock(async_register_static_paths=AsyncMock())
     monkeypatch.setattr(hass, "http", http_mock)
 
-    with patch("custom_components.tivo.add_extra_js_url") as add_js:
+    with (
+        patch.object(
+            hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
+        ),
+        patch("custom_components.tivo.add_extra_js_url") as add_js,
+    ):
         assert await integration.async_setup(hass, {})
 
     http_mock.async_register_static_paths.assert_awaited_once()
+    registered = http_mock.async_register_static_paths.call_args.args[0]
+    assert {cfg.url_path for cfg in registered} == {CARD_PATH, "/tivo/logos"}
+    assert (tmp_path / "tivo" / "logos").is_dir()
     extra_urls = [call.args[1] for call in add_js.call_args_list]
     assert extra_urls == [item["url"] for item in resources.async_items()]
     assert extra_urls[0].startswith(f"{CARD_PATH}?v=")
@@ -139,14 +148,21 @@ async def test_async_setup_registers_matching_static_and_extra_js(
 
 @pytest.mark.parametrize("another_box", [False, True])
 async def test_removing_last_entry_removes_card_resources(
-    hass: HomeAssistant, resources, another_box: bool
+    hass: HomeAssistant, resources, another_box: bool, tmp_path: Path
 ) -> None:
-    """Deleting the last TiVo config entry cleans up the dashboard resource."""
+    """Deleting the last TiVo config entry cleans up resources and cached logos."""
     await async_register_card_resources(hass, _urls("0.1.0"))
+    logo_file = tmp_path / "tivo" / "logos" / "fox.png"
+    logo_file.parent.mkdir(parents=True)
+    logo_file.write_bytes(b"png")
     if another_box:
         MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.90"}).add_to_hass(hass)
     removed = MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.83"})
 
-    await integration.async_remove_entry(hass, removed)
+    with patch.object(
+        hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
+    ):
+        await integration.async_remove_entry(hass, removed)
 
     assert bool(_ours(resources)) is another_box
+    assert logo_file.exists() is another_box

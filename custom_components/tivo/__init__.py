@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +26,9 @@ from .const import (
     CONF_TSN,
     DEFAULT_PORT,
     DOMAIN,
+    LOGO_CACHE_DIR_NAME,
+    LOGO_CACHE_SUBDIR,
+    LOGO_CACHE_URL_BASE,
     PLATFORMS,
 )
 from .coordinator import TivoCoordinator, TivoMindCoordinator
@@ -52,10 +56,15 @@ type TivoConfigEntry = ConfigEntry[TivoRuntimeData]
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register static card assets and Lovelace resources once at integration load."""
+    """Register static card and logo cache paths and Lovelace resources at load."""
     base = Path(__file__).parent
+    logo_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR))
+    await hass.async_add_executor_job(
+        lambda: logo_dir.mkdir(parents=True, exist_ok=True)
+    )
     await hass.http.async_register_static_paths(
         [StaticPathConfig(url, str(base / rel_path)) for url, rel_path in _CARDS]
+        + [StaticPathConfig(LOGO_CACHE_URL_BASE, str(logo_dir), False)]
     )
     integration = await async_get_integration(hass, DOMAIN)
     version = integration.version or "dev"
@@ -157,6 +166,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> boo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> None:
-    """Remove dashboard resources once the last TiVo config entry is deleted."""
+    """Remove dashboard resources and cached logos once the last TiVo entry is deleted."""
     if not hass.config_entries.async_entries(DOMAIN):
+        cache_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME))
+        await hass.async_add_executor_job(shutil.rmtree, cache_dir, True)
         await async_remove_card_resources(hass, [url for url, _ in _CARDS])

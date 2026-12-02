@@ -53,6 +53,7 @@ from .favorites import (
     parse_favorites,
     validate_logo,
 )
+from .logos import LogoMatch, async_download_logo, async_find_logos
 from .mind_client import (
     MindChannel,
     TivoMindAuthError,
@@ -439,6 +440,7 @@ class TivoOptionsFlow(OptionsFlow):
         self._favorites: list[Favorite] | None = None
         self._editing_id: str | None = None
         self._importable_channels: dict[str, MindChannel] = {}
+        self._logo_matches: dict[str, LogoMatch] = {}
 
     def _mind_client(self) -> TivoMindClient | None:
         """Return the connected Mind WS client if available on this entry."""
@@ -479,6 +481,8 @@ class TivoOptionsFlow(OptionsFlow):
         if has_mind:
             menu_options.append("import_channels")
         menu_options.append("add_favorite")
+        if any(not f.logo for f in favorites):
+            menu_options.append("fetch_logos")
         if favorites:
             menu_options.extend(["edit_favorite", "remove_favorite"])
 
@@ -550,6 +554,70 @@ class TivoOptionsFlow(OptionsFlow):
             data_schema=vol.Schema(
                 {
                     vol.Required("channels", default=[]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options,
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_fetch_logos(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Look up missing favorite channel logos on Wikimedia Commons and cache them locally."""
+        favorites = self._load_favorites()
+        session = async_get_clientsession(self.hass)
+
+        if user_input is not None:
+            selected = set(user_input.get("logos", []))
+            updated: list[Favorite] = []
+            for fav in favorites:
+                match = self._logo_matches.get(fav.id)
+                if fav.id in selected and match is not None:
+                    local_url = await async_download_logo(self.hass, session, match)
+                    if local_url:
+                        updated.append(
+                            Favorite(
+                                id=fav.id,
+                                name=fav.name,
+                                channel=fav.channel,
+                                logo=local_url,
+                            )
+                        )
+                        continue
+                updated.append(fav)
+            return self._save_favorites(updated)
+
+        mind_channels: dict[str, MindChannel] = {}
+        mind = self._mind_client()
+        if mind is not None:
+            try:
+                mind_channels = {ch.channel: ch for ch in await mind.async_get_channels()}
+            except TivoMindError:
+                mind_channels = {}
+
+        matches = await async_find_logos(session, favorites, mind_channels)
+        if not matches:
+            return self.async_abort(reason="no_logos_found")
+
+        self._logo_matches = {m.favorite_id: m for m in matches}
+        options = [
+            SelectOptionDict(
+                value=m.favorite_id,
+                label=f"{m.favorite_name} ({m.channel}) -> {m.source_label} ({m.filename})",
+            )
+            for m in matches
+        ]
+        return self.async_show_form(
+            step_id="fetch_logos",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        "logos", default=[m.favorite_id for m in matches]
+                    ): SelectSelector(
                         SelectSelectorConfig(
                             options=options,
                             multiple=True,

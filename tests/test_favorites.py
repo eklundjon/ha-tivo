@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.const import CONF_NAME, Platform
@@ -17,6 +17,7 @@ from custom_components.tivo.favorites import (
     parse_favorites,
     validate_logo,
 )
+from custom_components.tivo.logos import LogoMatch
 from custom_components.tivo.mind_client import MindChannel, TivoMindConnectionError
 
 from .conftest import MOCK_TSN
@@ -32,10 +33,11 @@ from .conftest import MOCK_TSN
         ("https://example.com/logos/wgn.png", "https://example.com/logos/wgn.png"),
         ("http://192.168.42.10/wls.png", "http://192.168.42.10/wls.png"),
         ("/local/tivo/abc7.png", "/local/tivo/abc7.png"),
+        ("/tivo/logos/ktbcdt_fav1.png", "/tivo/logos/ktbcdt_fav1.png"),
     ],
 )
 def test_validate_logo_valid(raw: str, expected: str) -> None:
-    """Valid http(s) URLs, /local/ paths, and blank values pass validation."""
+    """Valid http(s) URLs, /local/ and /tivo/logos/ paths, and blank values pass validation."""
     assert validate_logo(raw) == expected
 
 
@@ -47,6 +49,8 @@ def test_validate_logo_valid(raw: str, expected: str) -> None:
         "https://",
         "/local/",
         "/local/../secrets.yaml",
+        "/tivo/logos/",
+        "/tivo/logos/../secrets.yaml",
         "/etc/passwd",
     ],
 )
@@ -152,7 +156,12 @@ async def test_options_edit_favorite_preserves_id(
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["add_favorite", "edit_favorite", "remove_favorite"]
+    assert result["menu_options"] == [
+        "add_favorite",
+        "fetch_logos",
+        "edit_favorite",
+        "remove_favorite",
+    ]
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "edit_favorite"}
@@ -291,3 +300,94 @@ async def test_options_import_channels_from_mind_ws(
     )
     assert result3["type"] is FlowResultType.ABORT
     assert result3["reason"] == "mind_unavailable"
+
+
+async def test_options_fetch_logos_downloads_selected_matches(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Options menu fetches missing logos, confirms matches, and saves /tivo/logos paths."""
+    entry, client, mind_client = setup_integration_with_mak
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mind_client),
+    ):
+        hass.config_entries.async_update_entry(
+            entry,
+            options={
+                CONF_FAVORITES: [
+                    {"id": "fav1", "name": "KTBCDT", "channel": "7.1"},
+                    {"id": "fav2", "name": "KXANDT", "channel": "36.1"},
+                ]
+            },
+        )
+        await hass.async_block_till_done()
+
+    mind_client.async_get_channels = AsyncMock(
+        return_value=[
+            MindChannel("7.1", "7-1", "KTBCDT", affiliate="Fox Affiliate"),
+            MindChannel("36.1", "36-1", "KXANDT", affiliate="NBC Affiliate"),
+        ]
+    )
+    fake_matches = [
+        LogoMatch(
+            "fav1",
+            "KTBCDT",
+            "7.1",
+            "Fox Broadcasting Company",
+            "Fox logo 2019.svg",
+            "https://thumb.wikimedia.org/fox.png",
+        ),
+        LogoMatch(
+            "fav2",
+            "KXANDT",
+            "36.1",
+            "KXAN-TV",
+            "KXAN Generic Black.svg",
+            "https://thumb.wikimedia.org/kxan.png",
+        ),
+    ]
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    assert "fetch_logos" in result["menu_options"]
+
+    with patch(
+        "custom_components.tivo.config_flow.async_find_logos",
+        new=AsyncMock(return_value=fake_matches),
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "fetch_logos"}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "fetch_logos"
+
+    # User selects only fav1; fav2 stays without a logo.
+    with (
+        patch(
+            "custom_components.tivo.config_flow.async_download_logo",
+            new=AsyncMock(return_value="/tivo/logos/ktbcdt_fav1.png"),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mind_client),
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"logos": ["fav1"]}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = {f.id: f for f in parse_favorites(entry.options)}
+    assert saved["fav1"].logo == "/tivo/logos/ktbcdt_fav1.png"
+    assert saved["fav2"].logo == ""
+
+    # No matches found aborts cleanly.
+    result2 = await hass.config_entries.options.async_init(entry.entry_id)
+    with patch(
+        "custom_components.tivo.config_flow.async_find_logos",
+        new=AsyncMock(return_value=[]),
+    ):
+        result2 = await hass.config_entries.options.async_configure(
+            result2["flow_id"], {"next_step_id": "fetch_logos"}
+        )
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "no_logos_found"

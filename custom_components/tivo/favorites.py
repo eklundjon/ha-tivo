@@ -14,6 +14,7 @@ from .const import (
     CONF_FAVORITE_LOGO,
     CONF_FAVORITE_NAME,
     CONF_FAVORITES,
+    LOGO_CACHE_URL_BASE,
 )
 
 
@@ -58,11 +59,12 @@ def validate_logo(value: str) -> str:
     if not cleaned:
         return ""
 
-    if cleaned.startswith("/local/"):
-        rel = cleaned.removeprefix("/local/")
-        if not rel or ".." in rel.split("/"):
-            raise ValueError(f"Invalid local logo path: {value!r}")
-        return cleaned
+    for prefix in ("/local/", f"{LOGO_CACHE_URL_BASE}/"):
+        if cleaned.startswith(prefix):
+            rel = cleaned.removeprefix(prefix)
+            if not rel or ".." in rel.split("/"):
+                raise ValueError(f"Invalid local logo path: {value!r}")
+            return cleaned
 
     parsed = urlparse(cleaned)
     if parsed.scheme in ("http", "https") and parsed.netloc:

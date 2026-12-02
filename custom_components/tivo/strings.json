@@ -74,6 +74,7 @@
         "menu_options": {
           "import_channels": "Import channels from TiVo",
           "add_favorite": "Add favorite channel",
+          "fetch_logos": "Fetch missing channel logos (Wikimedia)",
           "edit_favorite": "Edit favorite channel",
           "remove_favorite": "Remove favorite channels"
         }
@@ -83,6 +84,13 @@
         "description": "Select received channels from your TiVo lineup to add as favorite buttons. You can edit their names or add logos afterward.",
         "data": {
           "channels": "Channels"
+        }
+      },
+      "fetch_logos": {
+        "title": "Fetch channel logos",
+        "description": "Matched favorites without a logo via Wikidata and Wikimedia Commons. Selected logos are downloaded once into the integration's logo cache (/tivo/logos/) so dashboards load them locally.",
+        "data": {
+          "logos": "Logos to download"
         }
       },
       "add_favorite": {
@@ -131,7 +139,8 @@
     },
     "abort": {
       "mind_unavailable": "TiVo Mind WebSocket (port 1502) is not connected right now.",
-      "no_new_channels": "All received TiVo channels are already in your favorites."
+      "no_new_channels": "All received TiVo channels are already in your favorites.",
+      "no_logos_found": "No matching channel logos were found on Wikimedia Commons for favorites missing a logo."
     }
   },
   "entity": {
