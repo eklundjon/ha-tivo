@@ -1,0 +1,547 @@
+"""Unit tests for TivoClient and validate_connection using fake asyncio streams."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from unittest.mock import MagicMock
+
+import pytest
+
+from custom_components.tivo.channel import ChannelStatus
+from custom_components.tivo.client import (
+    TivoBusyError,
+    TivoClient,
+    TivoCommandError,
+    TivoConnectionError,
+    TivoState,
+    validate_connection,
+)
+
+
+class FakeWriter:
+    """Minimal asyncio.StreamWriter double backed by a write callback."""
+
+    def __init__(
+        self,
+        *,
+        on_write: Callable[[bytes], None] | None = None,
+        sock: object | None = None,
+        fail_drain: bool = False,
+    ) -> None:
+        self.written: list[bytes] = []
+        self.closed = False
+        self._on_write = on_write
+        self._sock = sock
+        self._fail_drain = fail_drain
+
+    def get_extra_info(self, name: str, default: object = None) -> object:
+        if name == "socket":
+            return self._sock
+        return default
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+        if self._on_write is not None:
+            self._on_write(data)
+
+    async def drain(self) -> None:
+        if self._fail_drain:
+            raise OSError("broken pipe")
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+def make_stream_pair(
+    *,
+    initial: bytes | None = None,
+    eof_immediately: bool = False,
+    on_write: Callable[[asyncio.StreamReader, bytes], None] | None = None,
+    sock: object | None = None,
+    fail_drain: bool = False,
+) -> tuple[asyncio.StreamReader, FakeWriter]:
+    """Build a StreamReader + FakeWriter pair for deterministic protocol tests."""
+    reader = asyncio.StreamReader()
+    if initial:
+        reader.feed_data(initial)
+    if eof_immediately:
+        reader.feed_eof()
+
+    writer = FakeWriter(
+        on_write=(lambda data: on_write(reader, data)) if on_write else None,
+        sock=sock,
+        fail_drain=fail_drain,
+    )
+    return reader, writer
+
+
+def make_client(open_connection, **kwargs) -> TivoClient:
+    """Create a TivoClient with short test timeouts."""
+    defaults = {
+        "connect_timeout": 0.2,
+        "busy_probe_window": 0.03,
+        "start_busy_retries": 0,
+        "start_busy_retry_delay": 0.01,
+        "command_error_window": 0.03,
+        "response_timeout": 0.2,
+        "reconnect_base_delay": 0.02,
+        "reconnect_max_delay": 0.05,
+        "open_connection": open_connection,
+    }
+    defaults.update(kwargs)
+    return TivoClient("192.168.42.83", **defaults)
+
+
+# ── validate_connection ────────────────────────────────────────────────────────
+
+
+async def test_validate_connection_live_tv() -> None:
+    """Live TV returns the initial CH_STATUS and closes the socket."""
+    reader, writer = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+
+    async def _open(host: str, port: int):
+        assert (host, port) == ("192.168.42.83", 31339)
+        return reader, writer
+
+    status = await validate_connection("192.168.42.83", probe_window=0.05, open_connection=_open)
+    assert status == ChannelStatus(
+        channel="7.1", reason="LOCAL", raw="CH_STATUS 0007 0001 LOCAL"
+    )
+    assert writer.closed is True
+
+
+async def test_validate_connection_non_live_tv_silent() -> None:
+    """Open socket with silence (TiVo Central / Standby) succeeds with None."""
+    reader, writer = make_stream_pair()
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    status = await validate_connection("192.168.42.83", probe_window=0.02, open_connection=_open)
+    assert status is None
+    assert writer.closed is True
+
+
+async def test_validate_connection_busy_immediate_eof() -> None:
+    """Immediate EOF after TCP accept raises TivoBusyError."""
+    reader, writer = make_stream_pair(eof_immediately=True)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    with pytest.raises(TivoBusyError):
+        await validate_connection("192.168.42.83", probe_window=0.05, open_connection=_open)
+    assert writer.closed is True
+
+
+async def test_validate_connection_os_error() -> None:
+    """Connection refused / unreachable raises TivoConnectionError."""
+
+    async def _open(host: str, port: int):
+        raise ConnectionRefusedError("refused")
+
+    with pytest.raises(TivoConnectionError):
+        await validate_connection("192.168.42.83", open_connection=_open)
+
+
+# ── TivoClient lifecycle & framing ─────────────────────────────────────────────
+
+
+async def test_client_start_live_tv_and_unsolicited_updates() -> None:
+    """Initial CH_STATUS, fragmented CR-only reads, CRLF, and stop()."""
+    sock = MagicMock()
+    reader, writer = make_stream_pair(
+        initial=b"CH_STATUS 0007 0001 LOCAL\r",
+        sock=sock,
+    )
+    states: list[TivoState] = []
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open, on_state_change=states.append)
+    assert client.host == "192.168.42.83"
+    assert client.port == 31339
+
+    await client.start()
+    # Calling start() twice is a safe no-op.
+    await client.start()
+
+    assert client.connected is True
+    assert client.state.channel == "7.1"
+    assert client.state.reason == "LOCAL"
+    assert client.state.recording is False
+    sock.setsockopt.assert_called_once()
+
+    # Feed fragmented CR-only chunk, COMMAND_TIMEOUT, and a CRLF RECORDING push.
+    reader.feed_data(b"CH_STATUS 00")
+    await asyncio.sleep(0.01)
+    reader.feed_data(b"09 0001 LOCAL\rCOMMAND_TIMEOUT\rCH_STATUS 0613 RECORDING\r\n")
+    await asyncio.sleep(0.02)
+
+    assert client.connected is True
+    assert client.state.channel == "613"
+    assert client.state.reason == "RECORDING"
+    assert client.state.recording is True
+    assert "<<< CH_STATUS 0007 0001 LOCAL" in client.recent_traffic
+    assert "<<< COMMAND_TIMEOUT" in client.recent_traffic
+
+    await client.stop()
+    assert client.connected is False
+    assert writer.closed is True
+
+
+async def test_client_start_non_live_tv_silence() -> None:
+    """Starting while box is in TiVo Central succeeds with channel=None."""
+    reader, writer = make_stream_pair()
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        assert client.connected is True
+        assert client.state.channel is None
+    finally:
+        await client.stop()
+
+
+async def test_client_start_busy_raises() -> None:
+    """Persistent immediate EOF on start() raises TivoBusyError after retries."""
+    attempts = 0
+    writers: list[FakeWriter] = []
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        reader, writer = make_stream_pair(eof_immediately=True)
+        writers.append(writer)
+        return reader, writer
+
+    client = make_client(_open, start_busy_retries=1)
+    with pytest.raises(TivoBusyError):
+        await client.start()
+    assert attempts == 2
+    assert client.connected is False
+    assert all(w.closed for w in writers)
+
+
+async def test_client_start_recovers_from_transient_busy() -> None:
+    """Transient busy-EOF (e.g. right after validate_connection) succeeds on retry."""
+    attempts = 0
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return make_stream_pair(eof_immediately=True)
+        return make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+
+    client = make_client(_open, start_busy_retries=2)
+    await client.start()
+    try:
+        assert attempts == 2
+        assert client.connected is True
+        assert client.state.channel == "7.1"
+    finally:
+        await client.stop()
+
+
+async def test_client_start_connection_error_raises() -> None:
+    """Network error on start() raises TivoConnectionError."""
+
+    async def _open(host: str, port: int):
+        raise OSError("network unreachable")
+
+    client = make_client(_open)
+    with pytest.raises(TivoConnectionError):
+        await client.start()
+    assert client.connected is False
+
+
+async def test_client_reconnect_and_log_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Client reconnects with backoff after EOF and logs disconnect/recovery once."""
+    r1, w1 = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+    r2, w2 = make_stream_pair(initial=b"CH_STATUS 0009 0001 LOCAL\r")
+    attempts = 0
+    reconnected = asyncio.Event()
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return r1, w1
+        if attempts in (2, 3):
+            raise OSError("still rebooting")
+        return r2, w2
+
+    def _on_state(state: TivoState) -> None:
+        if state.connected and state.channel == "9.1":
+            reconnected.set()
+
+    client = make_client(_open)
+    client.set_state_callback(_on_state)
+
+    with caplog.at_level(logging.WARNING, logger="custom_components.tivo.client"):
+        await client.start()
+        try:
+            r1.feed_eof()
+            await asyncio.wait_for(reconnected.wait(), timeout=1.0)
+            assert client.connected is True
+            assert client.state.channel == "9.1"
+        finally:
+            await client.stop()
+
+    warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+# ── Commands ───────────────────────────────────────────────────────────────────
+
+
+async def test_ircode_and_keyboard_commands() -> None:
+    """IRCODE/KEYBOARD send CR-terminated lines and surface INVALID_KEY errors."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"IRCODE BOGUS\r" or data == b"KEYBOARD BAD\r":
+            reader.feed_data(b"INVALID_KEY\r")
+
+    reader, writer = make_stream_pair(
+        initial=b"CH_STATUS 0007 0001 LOCAL\r", on_write=_respond
+    )
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        await client.send_ircode("play")
+        await client.send_keyboard("a")
+        assert writer.written == [b"IRCODE PLAY\r", b"KEYBOARD A\r"]
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.send_ircode("bogus")
+        assert err.value.code == "INVALID_KEY"
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.send_keyboard("bad")
+        assert err.value.code == "INVALID_KEY"
+
+        with pytest.raises(TivoCommandError):
+            await client.send_ircode("bad space")
+    finally:
+        await client.stop()
+
+
+async def test_teleport_screens_and_validation() -> None:
+    """TELEPORT LIVETV awaits LIVETV_READY; other screens are silent; invalid rejected."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"TELEPORT LIVETV\r":
+            reader.feed_data(b"LIVETV_READY\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        await client.teleport("tivo")
+        await client.teleport("livetv")
+        assert writer.written == [b"TELEPORT TIVO\r", b"TELEPORT LIVETV\r"]
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.teleport("bogus")
+        assert err.value.code == "INVALID_TELEPORT"
+    finally:
+        await client.stop()
+
+
+async def test_teleport_livetv_timeout() -> None:
+    """TELEPORT LIVETV raises TIMEOUT if LIVETV_READY never arrives."""
+    reader, writer = make_stream_pair()
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open, response_timeout=0.04)
+    await client.start()
+    try:
+        with pytest.raises(TivoCommandError) as err:
+            await client.teleport("LIVETV")
+        assert err.value.code == "TIMEOUT"
+    finally:
+        await client.stop()
+
+
+async def test_tune_channel_direct_and_force() -> None:
+    """SETCH/FORCECH format OTA subchannels with space and return matching CH_STATUS."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"SETCH 7 1\r":
+            reader.feed_data(b"CH_STATUS 0007 0001 REMOTE\r")
+        elif data == b"FORCECH 613\r":
+            reader.feed_data(b"CH_STATUS 0613 REMOTE\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        status = await client.tune_channel("7.1")
+        assert status.channel == "7.1"
+        assert status.reason == "REMOTE"
+
+        forced = await client.tune_channel("0613", force=True)
+        assert forced.channel == "613"
+        assert writer.written == [b"SETCH 7 1\r", b"FORCECH 613\r"]
+    finally:
+        await client.stop()
+
+
+async def test_tune_channel_auto_livetv_ignores_stale_status() -> None:
+    """On CH_FAILED NO_LIVE, client teleports to Live TV, ignores stale CH_STATUS, and retries."""
+    in_live_tv = False
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        nonlocal in_live_tv
+        if data == b"SETCH 9 1\r" and not in_live_tv:
+            reader.feed_data(b"CH_FAILED NO_LIVE\r")
+        elif data == b"TELEPORT LIVETV\r":
+            in_live_tv = True
+            reader.feed_data(b"LIVETV_READY\r")
+        elif data == b"SETCH 9 1\r" and in_live_tv:
+            # Simulate the stale CH_STATUS from TELEPORT LIVETV arriving before 9.1 REMOTE.
+            reader.feed_data(b"CH_STATUS 0007 0001 LOCAL\rCH_STATUS 0009 0001 REMOTE\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        status = await client.tune_channel("9.1")
+        assert status.channel == "9.1"
+        assert client.state.channel == "9.1"
+        assert writer.written == [b"SETCH 9 1\r", b"TELEPORT LIVETV\r", b"SETCH 9 1\r"]
+    finally:
+        await client.stop()
+
+
+async def test_tune_channel_errors() -> None:
+    """Surface CH_FAILED errors (NO_LIVE with auto_livetv=False, INVALID_CHANNEL, RECORDING)."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"SETCH 7 1\r":
+            reader.feed_data(b"CH_FAILED NO_LIVE\r")
+        elif data == b"SETCH 9999\r":
+            reader.feed_data(b"CH_FAILED INVALID_CHANNEL\r")
+        elif data == b"SETCH 5 1\r":
+            reader.feed_data(b"CH_FAILED RECORDING Evening News\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("7.1", auto_livetv=False)
+        assert err.value.code == "NO_LIVE"
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("9999")
+        assert err.value.code == "INVALID_CHANNEL"
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("5.1")
+        assert err.value.code == "RECORDING"
+        assert "Evening News" in err.value.detail
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("not-a-channel")
+        assert err.value.code == "MALFORMED_CHANNEL"
+    finally:
+        await client.stop()
+
+
+async def test_send_command_dispatcher() -> None:
+    """send_command routes all supported verbs and rejects malformed commands."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"TELEPORT LIVETV\r":
+            reader.feed_data(b"LIVETV_READY\r")
+        elif data in (b"SETCH 7 1\r", b"FORCECH 7 1\r"):
+            reader.feed_data(b"CH_STATUS 0007 0001 REMOTE\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        await client.send_command("IRCODE PAUSE")
+        await client.send_command("KEYBOARD ENTER")
+        await client.send_command("TELEPORT LIVETV")
+        await client.send_command("SETCH 7.1")
+        await client.send_command("FORCECH 7 1")
+
+        assert writer.written == [
+            b"IRCODE PAUSE\r",
+            b"KEYBOARD ENTER\r",
+            b"TELEPORT LIVETV\r",
+            b"SETCH 7 1\r",
+            b"FORCECH 7 1\r",
+        ]
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.send_command("BOGUS")
+        assert err.value.code == "INVALID_COMMAND"
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.send_command("FOO BAR")
+        assert err.value.code == "INVALID_COMMAND"
+    finally:
+        await client.stop()
+
+
+async def test_command_when_disconnected_or_closed_mid_flight() -> None:
+    """Commands fail immediately with TivoConnectionError when disconnected or EOF hits."""
+
+    def _drop_on_write(reader: asyncio.StreamReader, data: bytes) -> None:
+        reader.feed_eof()
+
+    reader, writer = make_stream_pair(on_write=_drop_on_write)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    # Not started yet -> disconnected.
+    with pytest.raises(TivoConnectionError):
+        await client.send_ircode("PLAY")
+
+    await client.start()
+    try:
+        with pytest.raises(TivoConnectionError):
+            await client.tune_channel("7.1")
+    finally:
+        await client.stop()

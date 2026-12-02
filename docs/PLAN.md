@@ -56,40 +56,45 @@ Xperi discontinued TiVo hardware in October 2025. That means the protocols are e
 
 **Connection:** raw TCP to `<tivo-ip>:31339`. Despite the "telnet" nickname, it isn't telnet - it expects complete command lines, and telnet character-by-character negotiation breaks it. Enable on the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), set **Allow Network Remote Control = Yes**.
 
-**Framing:** the official TiVo TCP Remote Protocol v1.1 spec terminates commands and responses with `\r` (CR), not necessarily `\r\n`. Confirm on the real Series 4 before assuming `StreamReader.readline()` (which splits on `\n`).
+**Framing (verified on Series 4, firmware `20.7.4d.RC15-746-2-746`):** bare `\r` (CR) both directions, no `\n`. Do not use `StreamReader.readline()`, which blocks waiting for `\n`; split on `\r` and strip optional `\n` defensively.
 
-**Unsolicited status pushes:** on live-TV connect and on channel/tuner changes, the box pushes:
+**Unsolicited status pushes:** on Live TV connect and on channel/tuner changes, the box pushes:
 
 ```text
 CH_STATUS <channel> <status>
 CH_STATUS <major> <minor> <status>
 ```
 
-- Channels are zero-padded (e.g. `0613`, or `0007 0001` for an OTA subchannel - confirm exact Series 4 format on the box).
-- `<status>` is `LOCAL` | `REMOTE` | `RECORDING` (tuner state, not "what you're watching").
-- **Non-Live-TV caveat:** when the box is in Standby, on TiVo Central, or playing a recording, TCP connect to 31339 succeeds, but the box may *not* emit `CH_STATUS` until Live TV is entered. Do not treat initial silence as a connection failure during config-flow validation or startup - verify TCP connect, and opportunistically consume an initial `CH_STATUS` within a short timeout.
+- Verified on Series 4: OTA subchannel `7.1` emits `CH_STATUS 0007 0001 LOCAL\r` (4-digit zero-padded major and minor, space-separated).
+- `<status>` is `LOCAL` | `REMOTE` | `RECORDING` (tuner state, not "what you're watching"). `SETCH` produces `CH_STATUS ... REMOTE\r` (~0.1 s) followed by `CH_STATUS ... LOCAL\r` (~0.3–0.7 s).
+- **Three-way connect behavior (verified):**
+  - **Live TV:** `CH_STATUS ...` arrives within ~30–50 ms.
+  - **Non-Live-TV (TiVo Central / menu):** TCP connects and stays open with silence (no bytes sent). Do not treat initial silence as failure.
+  - **Busy (2nd client while port 31339 is held):** TCP accepts the handshake and immediately closes the second socket with `<EOF>` (+0.00 s) while keeping the first client alive. Connection validation must check for immediate EOF and report the box as busy.
 
-**Commands:**
+**Commands (verified on Series 4):**
 
 | Command | Effect |
 |---|---|
-| `IRCODE <button>` | Simulate a remote keypress (`UP`, `DOWN`, `LEFT`, `RIGHT`, `SELECT`, `PLAY`, `PAUSE`, `FORWARD`, `REVERSE`, `ADVANCE`, `REPLAY`, `CHANNELUP`, `CHANNELDOWN`, `GUIDE`, `TIVO`, `LIVETV`, `THUMBSUP`, `THUMBSDOWN`, `RECORD`, `STANDBY`, `NUM0`–`NUM9`, `ENTER`, `CLEAR`, etc.) |
-| `KEYBOARD <key>` | Keyboard/text entry |
-| `TELEPORT <screen>` | Jump to a UI screen: `TIVO`, `LIVETV`, `GUIDE`, `NOWPLAYING`. `TELEPORT LIVETV` returns `LIVETV_READY` - wait for it before `SETCH`/`FORCECH` if not already in Live TV |
-| `SETCH <channel>` | Tune channel (or `SETCH <major> <minor>` for subchannels - confirm space vs. dot on the box). Only works in Live TV; won't interrupt a recording (switches the other tuner, or fails with `CH_FAILED RECORDING <title>` if both are busy) |
+| `IRCODE <button>` | Simulate a remote keypress (`UP`, `DOWN`, `LEFT`, `RIGHT`, `SELECT`, `PLAY`, `PAUSE`, `FORWARD`, `REVERSE`, `ADVANCE`, `REPLAY`, `CHANNELUP`, `CHANNELDOWN`, `GUIDE`, `TIVO`, `LIVETV`, `THUMBSUP`, `THUMBSDOWN`, `RECORD`, `STANDBY`, `NUM0`–`NUM9`, `ENTER`, `CLEAR`, etc.). Silent on success (side-effect `CH_STATUS` if channel changes); `INVALID_KEY\r` (+0.00 s) on bad key |
+| `KEYBOARD <key>` | Keyboard/text entry. `INVALID_KEY\r` (+0.01 s) on bad key |
+| `TELEPORT <screen>` | Jump to a UI screen: `TIVO`, `LIVETV`, `GUIDE`, `NOWPLAYING`. `TELEPORT LIVETV` replies `LIVETV_READY\r` (+0.00 s if already live, ~1.3 s from TiVo Central followed by `CH_STATUS`). Other screens are silent on success; empty `TELEPORT` replies `MISSING_TELEPORT_NAME\r`; unknown screen names are **silently ignored** (validate client-side) |
+| `SETCH <channel>` | Tune channel; subchannels **must** be space-separated (`SETCH 7 1\r` works; `SETCH 7.1\r` returns `CH_FAILED MALFORMED_CHANNEL\r`). Returns `CH_FAILED NO_LIVE\r` (+0.01 s) outside Live TV, `CH_FAILED INVALID_CHANNEL\r` on unknown channel, or `CH_FAILED RECORDING <title>` if both tuners are recording |
 | `FORCECH <channel>` | Force-tune regardless of state (cancels a recording without confirmation) |
 
-**Responses / error codes:** `LIVETV_READY`, `CH_STATUS ...`, `MISSING_TELEPORT_NAME`, `CH_FAILED`, `MISSING_CHANNEL`, `MALFORMED_CHANNEL`, `INVALID_CHANNEL`, `NO_LIVE`, `INVALID_KEY`, `INVALID_COMMAND`, `COMMAND_TIMEOUT`.
+**Responses / error codes:** `LIVETV_READY`, `CH_STATUS ...`, `MISSING_TELEPORT_NAME`, `CH_FAILED` (`MALFORMED_CHANNEL`, `INVALID_CHANNEL`, `NO_LIVE`, `RECORDING ...`), `INVALID_KEY`, `INVALID_COMMAND`, `COMMAND_TIMEOUT`.
 
 **Known quirks:**
-- **Single client:** historically only one TCP controller at a time. Close the socket promptly in `async_unload_entry` and on `EVENT_HOMEASSISTANT_STOP`, and avoid opening a second probe connection to the same host during `reconfigure` while the active client holds port 31339.
-- **`COMMAND_TIMEOUT`:** fires when the box waits too long on an idle connection - normal, tolerate it rather than dropping the session.
+- **Single client:** confirmed - a second TCP client gets immediate `<EOF>` while the first stays connected, and the Premiere needs ~100 ms after a client closes before freeing the slot. Close the socket promptly in `async_unload_entry` and on `EVENT_HOMEASSISTANT_STOP`, retry transient busy-EOF briefly on `start()` (so config-flow validation → entry setup and reloads don't flake), and avoid opening a second probe connection to the same host during `reconfigure` while the active client holds port 31339.
+- **Idle stability:** confirmed 65 s idle connection stays open with no `COMMAND_TIMEOUT` and answers `TELEPORT LIVETV` in +0.01 s. Still tolerate `COMMAND_TIMEOUT` as non-fatal (it fires on partial/unterminated input) and enable TCP `SO_KEEPALIVE` to detect dead peers.
 - **Modal dialogs:** on-screen prompts (e.g. end-of-recording "delete?") block control until they time out.
-- **Non-Live-TV disconnects:** socket can drop or go quiet outside Live TV.
 - **No real power control:** TiVo DVRs are always on; `STANDBY` is an `IRCODE` toggle, not power state.
 - **No network volume:** the box sends volume to the TV/AVR over IR only. Do not expose volume controls.
 
-**mDNS / Zeroconf discovery:** TiVo boxes advertise `_tivo-remote._tcp.local.` (alongside `_tivo-videos._tcp` and `_tivo-mindrpc._tcp`) with TXT records including `TSN` (TiVo Service Number), `platform`, and `swversion`. Confirm what the Series 4 actually broadcasts before writing the discovery matcher.
+**mDNS / Zeroconf discovery (verified on Series 4):**
+- `_tivo-remote._tcp.local.` (port `31339`) - instance name is the box name (e.g. `Hypnotoad._tivo-remote._tcp.local.`), TXT keys: `protocol=tivo-remote`, `TSN`, `platform=tcd/Series4`, `swversion=20.7.4d.RC15-746-2-746`. Matching this service type ensures Network Remote Control is enabled.
+- `_tivo-device._tcp.local.` (port `80`) - also advertises `platformName=TiVo Premiere` and `services=_tivo-mindrpc._tcp,_tivo-remote._tcp`.
+- `_tivo-videos._tcp.local.` (port `443`) and `_tivo-mindrpc._tcp.local.` (port `1413`, `mindversion=7/25`) are also present for future phases.
 
 **Reference implementations:** `wmcbrine/tivoremote` and the official TiVo TCP Network Remote Control Protocol v1.1 PDF.
 
@@ -196,16 +201,11 @@ Subscription-free local alternative to Schedules Direct: combine `CH_STATUS` (li
 
 ---
 
-## Open questions (verify on the real Premiere)
+## Open questions
 
-- **Line framing:** does the Premiere terminate `CH_STATUS` and accept commands with `\r`, `\r\n`, or both?
-- **Non-Live-TV connect behavior:** what happens on TCP connect to port 31339 when the box is in Standby, TiVo Central, or playing a recording (immediate `CH_STATUS`, or silence)?
-- **OTA subchannel syntax:** what exact tokens does `CH_STATUS` emit for `7.1` (e.g. `0007 0001 LOCAL` vs `0007.1`), and does `SETCH` expect `SETCH 7 1` or `SETCH 7.1`?
-- **`TELEPORT LIVETV` → `LIVETV_READY` timing:** does `SETCH` from a menu or recording require `TELEPORT LIVETV` + waiting for `LIVETV_READY` first?
-- **mDNS advertisements:** confirm exact service type(s) (`_tivo-remote._tcp.local.`, `_tivo-videos._tcp.local.`) and TXT keys (`TSN`, `platform`, `swversion`) broadcast by this Series 4.
-- **Idle behavior and single-client contention:** how long does an idle connection survive before `COMMAND_TIMEOUT` or disconnect, and what happens if a second client connects?
-- **`RemoteEntity` power semantics:** should `remote.turn_on`/`turn_off` be no-ops, raise `NotImplementedError`/unsupported, or send `IRCODE STANDBY`?
-- **(Future, Mind RPC):** which client cert / partner identity has entitlement for `offerSearch` on this Series 4 firmware?
+- **`RemoteEntity` power semantics:** should `remote.turn_on`/`turn_off` be no-ops, raise unsupported, or send `IRCODE STANDBY`?
+- **Recording-state `CH_STATUS` details:** confirm exact `CH_STATUS ... RECORDING` behavior on a live recording (and `CH_FAILED RECORDING <title>` if both tuners are busy).
+- **(Future, Mind RPC):** which client cert / partner identity has entitlement for `offerSearch` on this Series 4 firmware (`mindversion=7/25`)?
 
 ---
 
