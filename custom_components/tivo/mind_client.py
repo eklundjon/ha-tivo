@@ -806,8 +806,17 @@ class TivoMindClient:
                 },
             )
 
-            # Initial To-Do fetch + periodic refresh loop
-            await self._refresh_scheduled()
+            # Initial To-Do fetch + periodic refresh loop (fail-open so a transient
+            # or unsupported scheduled search does not tear down the live session)
+            try:
+                await self._refresh_scheduled()
+            except TivoMindError as err:
+                _LOGGER.debug(
+                    "Initial TiVo Mind scheduled-recordings fetch failed at %s:%s: %s",
+                    self._host,
+                    self._port,
+                    err,
+                )
             if self._periodic_refresh_interval > 0:
                 self._refresh_task = asyncio.create_task(self._periodic_refresh_loop())
 

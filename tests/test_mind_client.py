@@ -814,3 +814,49 @@ def test_playback_event_coalescing_and_immediate_triggers() -> None:
     assert len(notified) == 3
     assert notified[-1] is not None
     assert notified[-1].speed == 0
+
+
+async def test_initial_scheduled_refresh_error_keeps_session_connected() -> None:
+    """An MRPC error from initial scheduled recordingSearch must not tear down the session."""
+    base_handler = _default_rpc_handler()
+    scheduled_calls = 0
+
+    def _handler(
+        headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket
+    ) -> dict[str, Any] | None:
+        nonlocal scheduled_calls
+        if headers.get("RequestType") == "recordingSearch" and body.get("state") == ["scheduled"]:
+            scheduled_calls += 1
+            return {
+                "type": "error",
+                "code": "internalError",
+                "text": "To-Do list busy",
+            }
+        return base_handler(headers, body, ws)
+
+    ws = FakeWebSocket(_handler)
+    session = FakeSession([ws])
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0.02,
+    )
+    await client.start()
+    try:
+        # Wait for initial connect + at least one periodic refresh cycle.
+        for _ in range(100):
+            if client.connected and scheduled_calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+
+        assert client.connected is True
+        assert scheduled_calls >= 2
+        assert len(session.connect_calls) == 1
+        assert client.state.scheduled == ()
+        # Live RPCs still work over the same WebSocket.
+        channels = await client.async_get_channels()
+        assert len(channels) == 1
+    finally:
+        await client.stop()
