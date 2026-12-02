@@ -209,3 +209,31 @@ async def test_mind_dvr_sensors_and_enriched_recording_sensor(
     assert hass.states.get(DISK_ENTITY_ID).state == STATE_UNAVAILABLE
     assert hass.states.get(ACTIVE_REC_ENTITY_ID).state == STATE_UNAVAILABLE
     assert hass.states.get(CHANNEL_ENTITY_ID).state == "7.1"
+
+
+async def test_recording_binary_sensor_prefers_mind_over_latched_ch_status(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """When Mind WS is connected with no active recordings, ignore latched CH_STATUS RECORDING."""
+    _entry, client, mind_client = setup_integration_with_mak
+
+    client._callback(
+        TivoState(
+            connected=True,
+            channel="7.1",
+            reason="RECORDING",
+            recording=True,
+            last_raw_status="CH_STATUS 0007 0001 RECORDING",
+        )
+    )
+    mind_client._callback(MindState(connected=True, in_progress=()))
+    await hass.async_block_till_done()
+
+    rec_state = hass.states.get(RECORDING_ENTITY_ID)
+    assert rec_state is not None
+    assert rec_state.state == STATE_OFF
+
+    # If Mind WS drops, fall back to port-31339 state.
+    mind_client._callback(MindState(connected=False))
+    await hass.async_block_till_done()
+    assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_ON

@@ -33,7 +33,7 @@ async def async_setup_entry(
 
 
 class TivoRecordingBinarySensor(TivoEntity, BinarySensorEntity):
-    """True when either CH_STATUS or Mind WS reports an active recording."""
+    """True when Mind WS reports an active recording (or CH_STATUS fallback without Mind WS)."""
 
     _attr_translation_key = "recording"
     _attr_icon = "mdi:record-rec"
@@ -62,9 +62,7 @@ class TivoRecordingBinarySensor(TivoEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return True if any tuner is recording, else False/None."""
         if self._mind_coordinator is not None and self._mind_coordinator.data.connected:
-            if self._mind_coordinator.data.in_progress:
-                return True
-            return bool(self.coordinator.data.recording)
+            return bool(self._mind_coordinator.data.in_progress)
         if self.coordinator.data.reason is None:
             return None
         return self.coordinator.data.recording
