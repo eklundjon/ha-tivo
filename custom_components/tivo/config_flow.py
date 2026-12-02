@@ -1,17 +1,37 @@
-"""Config flow for the TiVo integration."""
+"""Config and options flows for the TiVo integration."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import uuid4
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigFlowResult
-from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, Platform
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
+from .channel import normalize_channel
 from .client import TivoBusyError, TivoConnectionError, validate_connection
 from .const import (
+    CONF_FAVORITE_CHANNEL,
+    CONF_FAVORITE_LOGO,
+    CONF_FAVORITE_NAME,
+    CONF_FAVORITES,
     CONF_MODEL,
     CONF_SW_VERSION,
     CONF_TSN,
@@ -19,6 +39,13 @@ from .const import (
     DEFAULT_PORT,
     DOMAIN,
     PLATFORM_MODELS,
+)
+from .entity import device_identifier
+from .favorites import (
+    Favorite,
+    favorite_button_unique_id,
+    parse_favorites,
+    validate_logo,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +85,12 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for TiVo."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> TivoOptionsFlow:
+        """Create the options flow for managing favorite channels."""
+        return TivoOptionsFlow()
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
@@ -229,4 +262,228 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                 host=current_host, port=current_port, name=current_name
             ),
             errors=errors,
+        )
+
+
+def _favorite_form_schema(
+    *,
+    name: str = "",
+    channel: str = "",
+    logo: str = "",
+    include_add_another: bool = False,
+) -> vol.Schema:
+    """Build the add/edit favorite form schema (suggested_value allows clearing logo)."""
+    fields: dict[Any, Any] = {
+        vol.Required(CONF_FAVORITE_NAME, description={"suggested_value": name}): str,
+        vol.Required(CONF_FAVORITE_CHANNEL, description={"suggested_value": channel}): str,
+        vol.Optional(CONF_FAVORITE_LOGO, description={"suggested_value": logo}): str,
+    }
+    if include_add_another:
+        fields[vol.Optional("add_another", default=False)] = bool
+    return vol.Schema(fields)
+
+
+def _validate_favorite_input(
+    user_input: dict[str, Any],
+) -> tuple[str, str, str, dict[str, str]]:
+    """Validate favorite form fields and return (name, channel, logo, errors)."""
+    errors: dict[str, str] = {}
+    name = str(user_input.get(CONF_FAVORITE_NAME, "")).strip()
+    raw_channel = str(user_input.get(CONF_FAVORITE_CHANNEL, "")).strip()
+    raw_logo = str(user_input.get(CONF_FAVORITE_LOGO, "")).strip()
+
+    if not name:
+        errors[CONF_FAVORITE_NAME] = "empty_name"
+
+    channel = raw_channel
+    try:
+        channel = normalize_channel(raw_channel)
+    except ValueError:
+        errors[CONF_FAVORITE_CHANNEL] = "invalid_channel"
+
+    logo = raw_logo
+    try:
+        logo = validate_logo(raw_logo)
+    except ValueError:
+        errors[CONF_FAVORITE_LOGO] = "invalid_logo"
+
+    return name, channel, logo, errors
+
+
+class TivoOptionsFlow(OptionsFlowWithReload):
+    """Manage favorite channels for a TiVo config entry."""
+
+    def __init__(self) -> None:
+        self._favorites: list[Favorite] | None = None
+        self._editing_id: str | None = None
+
+    def _load_favorites(self) -> list[Favorite]:
+        """Return the mutable working list of favorites for this flow session."""
+        if self._favorites is None:
+            self._favorites = parse_favorites(self.config_entry.options)
+        return self._favorites
+
+    def _save_favorites(self, favorites: list[Favorite]) -> ConfigFlowResult:
+        """Persist updated favorites into entry.options and reload the entry."""
+        new_options = dict(self.config_entry.options)
+        new_options[CONF_FAVORITES] = [fav.to_dict() for fav in favorites]
+        return self.async_create_entry(data=new_options)
+
+    def _favorite_select_options(self, favorites: list[Favorite]) -> list[SelectOptionDict]:
+        """Build SelectSelector options for edit/remove dropdowns."""
+        return [
+            SelectOptionDict(value=fav.id, label=f"{fav.name} ({fav.channel})")
+            for fav in favorites
+        ]
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the favorites management menu, or jump straight to add when empty."""
+        favorites = self._load_favorites()
+        if not favorites:
+            return await self.async_step_add_favorite()
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["add_favorite", "edit_favorite", "remove_favorite"],
+            description_placeholders={"count": str(len(favorites))},
+        )
+
+    async def async_step_add_favorite(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add one or more favorite channels."""
+        favorites = self._load_favorites()
+
+        if user_input is not None:
+            name, channel, logo, errors = _validate_favorite_input(user_input)
+            if not errors:
+                favorites.append(
+                    Favorite(id=uuid4().hex, name=name, channel=channel, logo=logo)
+                )
+                if user_input.get("add_another"):
+                    return self.async_show_form(
+                        step_id="add_favorite",
+                        data_schema=_favorite_form_schema(include_add_another=True),
+                    )
+                return self._save_favorites(favorites)
+
+            return self.async_show_form(
+                step_id="add_favorite",
+                data_schema=_favorite_form_schema(
+                    name=str(user_input.get(CONF_FAVORITE_NAME, "")),
+                    channel=str(user_input.get(CONF_FAVORITE_CHANNEL, "")),
+                    logo=str(user_input.get(CONF_FAVORITE_LOGO, "")),
+                    include_add_another=True,
+                ),
+                errors=errors,
+            )
+
+        return self.async_show_form(
+            step_id="add_favorite",
+            data_schema=_favorite_form_schema(include_add_another=True),
+        )
+
+    async def async_step_edit_favorite(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose which favorite channel to edit."""
+        favorites = self._load_favorites()
+        if not favorites:
+            return await self.async_step_init()
+
+        if user_input is not None:
+            self._editing_id = str(user_input["favorite"])
+            return await self.async_step_edit_favorite_details()
+
+        return self.async_show_form(
+            step_id="edit_favorite",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("favorite"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=self._favorite_select_options(favorites),
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_edit_favorite_details(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit the selected favorite channel while keeping its stable entity ID."""
+        favorites = self._load_favorites()
+        current = next((f for f in favorites if f.id == self._editing_id), None)
+        if current is None:
+            return await self.async_step_init()
+
+        if user_input is not None:
+            name, channel, logo, errors = _validate_favorite_input(user_input)
+            if not errors:
+                updated = [
+                    Favorite(id=f.id, name=name, channel=channel, logo=logo)
+                    if f.id == current.id
+                    else f
+                    for f in favorites
+                ]
+                return self._save_favorites(updated)
+
+            return self.async_show_form(
+                step_id="edit_favorite_details",
+                data_schema=_favorite_form_schema(
+                    name=str(user_input.get(CONF_FAVORITE_NAME, "")),
+                    channel=str(user_input.get(CONF_FAVORITE_CHANNEL, "")),
+                    logo=str(user_input.get(CONF_FAVORITE_LOGO, "")),
+                ),
+                errors=errors,
+            )
+
+        return self.async_show_form(
+            step_id="edit_favorite_details",
+            data_schema=_favorite_form_schema(
+                name=current.name,
+                channel=current.channel,
+                logo=current.logo,
+            ),
+        )
+
+    async def async_step_remove_favorite(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Remove one or more favorite channels and clean up their button entities."""
+        favorites = self._load_favorites()
+        if not favorites:
+            return await self.async_step_init()
+
+        if user_input is not None:
+            to_remove = set(user_input.get(CONF_FAVORITES, []))
+            if to_remove:
+                registry = er.async_get(self.hass)
+                dev_id = device_identifier(self.config_entry)
+                for fav_id in to_remove:
+                    unique_id = favorite_button_unique_id(dev_id, fav_id)
+                    entity_id = registry.async_get_entity_id(
+                        Platform.BUTTON, DOMAIN, unique_id
+                    )
+                    if entity_id is not None:
+                        registry.async_remove(entity_id)
+                remaining = [f for f in favorites if f.id not in to_remove]
+                return self._save_favorites(remaining)
+            return self._save_favorites(favorites)
+
+        return self.async_show_form(
+            step_id="remove_favorite",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_FAVORITES, default=[]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=self._favorite_select_options(favorites),
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
         )

@@ -8,6 +8,12 @@ DOMAIN = "tivo"
 DEFAULT_NAME = "TiVo"
 DEFAULT_PORT = 31339
 
+CONF_FAVORITES = "favorites"
+CONF_FAVORITE_CHANNEL = "channel"
+CONF_FAVORITE_ID = "id"
+CONF_FAVORITE_LOGO = "logo"
+CONF_FAVORITE_NAME = "name"
+
 CONF_MODEL = "model"
 CONF_SW_VERSION = "sw_version"
 CONF_TSN = "tsn"

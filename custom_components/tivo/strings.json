@@ -43,6 +43,62 @@
       "reconfigure_successful": "TiVo configuration updated."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Manage TiVo favorites",
+        "description": "{count} favorite channel(s) configured. Each favorite creates a button entity on the TiVo device.",
+        "menu_options": {
+          "add_favorite": "Add favorite channel",
+          "edit_favorite": "Edit favorite channel",
+          "remove_favorite": "Remove favorite channels"
+        }
+      },
+      "add_favorite": {
+        "title": "Add favorite channel",
+        "data": {
+          "name": "Name",
+          "channel": "Channel",
+          "logo": "Logo URL or /local/ path (optional)",
+          "add_another": "Add another favorite after this one"
+        },
+        "data_description": {
+          "channel": "Channel number, e.g. 7.1 or 613.",
+          "logo": "Optional https:// image URL or /local/... path under config/www/."
+        }
+      },
+      "edit_favorite": {
+        "title": "Select favorite to edit",
+        "data": {
+          "favorite": "Favorite channel"
+        }
+      },
+      "edit_favorite_details": {
+        "title": "Edit favorite channel",
+        "data": {
+          "name": "Name",
+          "channel": "Channel",
+          "logo": "Logo URL or /local/ path (optional)"
+        },
+        "data_description": {
+          "channel": "Channel number, e.g. 7.1 or 613.",
+          "logo": "Optional https:// image URL or /local/... path under config/www/."
+        }
+      },
+      "remove_favorite": {
+        "title": "Remove favorite channels",
+        "description": "Select the favorites to delete. Their button entities are removed from Home Assistant.",
+        "data": {
+          "favorites": "Favorites"
+        }
+      }
+    },
+    "error": {
+      "empty_name": "Enter a name for this favorite.",
+      "invalid_channel": "Enter a valid channel number, e.g. 7.1 or 613.",
+      "invalid_logo": "Enter an http(s) URL, a /local/... path, or leave blank."
+    }
+  },
   "exceptions": {
     "cannot_connect": {
       "message": "Could not connect to TiVo at {host}:{port}"

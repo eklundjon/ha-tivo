@@ -1,0 +1,235 @@
+"""Unit tests for favorites helpers and TivoOptionsFlow."""
+
+from __future__ import annotations
+
+import pytest
+from homeassistant.const import CONF_NAME, Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
+from custom_components.tivo.favorites import (
+    Favorite,
+    favorite_button_unique_id,
+    parse_favorites,
+    validate_logo,
+)
+
+from .conftest import MOCK_TSN
+
+# ── Favorites helpers ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", ""),
+        ("   ", ""),
+        ("https://example.com/logos/wgn.png", "https://example.com/logos/wgn.png"),
+        ("http://192.168.42.10/wls.png", "http://192.168.42.10/wls.png"),
+        ("/local/tivo/abc7.png", "/local/tivo/abc7.png"),
+    ],
+)
+def test_validate_logo_valid(raw: str, expected: str) -> None:
+    """Valid http(s) URLs, /local/ paths, and blank values pass validation."""
+    assert validate_logo(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ftp://example.com/logo.png",
+        "not-a-url.png",
+        "https://",
+        "/local/",
+        "/local/../secrets.yaml",
+        "/etc/passwd",
+    ],
+)
+def test_validate_logo_invalid(raw: str) -> None:
+    """Unsupported schemes, relative paths, and path traversal fail validation."""
+    with pytest.raises(ValueError):
+        validate_logo(raw)
+
+
+def test_parse_favorites_skips_malformed_entries() -> None:
+    """Malformed entries in options are ignored while valid ones normalize cleanly."""
+    parsed = parse_favorites(
+        {
+            CONF_FAVORITES: [
+                {"id": "a", "name": "ABC 7", "channel": "0007 0001", "logo": "/local/abc7.png"},
+                {"id": "b", "name": "WGN", "channel": "9.1"},
+                {"id": "", "name": "Missing ID", "channel": "2.1"},
+                {"id": "badch", "name": "Bad", "channel": "abc"},
+                {"id": "badlogo", "name": "BadLogo", "channel": "5.1", "logo": "ftp://x/a.png"},
+                "not-a-dict",
+            ]
+        }
+    )
+    assert parsed == [
+        Favorite(id="a", name="ABC 7", channel="7.1", logo="/local/abc7.png"),
+        Favorite(id="b", name="WGN", channel="9.1", logo=""),
+    ]
+    assert parse_favorites({}) == []
+    assert parse_favorites({CONF_FAVORITES: "invalid"}) == []
+
+
+# ── Options flow (OptionsFlowWithReload) ───────────────────────────────────────
+
+
+async def test_options_add_favorites_and_add_another(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """When empty, options flow jumps straight to add and supports add_another batching."""
+    entry, _client = setup_integration
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "add_favorite"
+
+    # Validation errors on bad input.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "   ", "channel": "bad", "logo": "ftp://bad/x.png", "add_another": False},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {
+        CONF_NAME: "empty_name",
+        "channel": "invalid_channel",
+        "logo": "invalid_logo",
+    }
+
+    # Add first favorite with add_another=True -> loops back to blank form.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: "ABC 7",
+            "channel": "0007 0001",
+            "logo": "https://example.com/abc7.png",
+            "add_another": True,
+        },
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "add_favorite"
+
+    # Add second favorite with add_another=False -> persists both and reloads.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "WGN", "channel": "9.1", "add_another": False},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = entry.options[CONF_FAVORITES]
+    assert len(saved) == 2
+    assert saved[0]["name"] == "ABC 7"
+    assert saved[0]["channel"] == "7.1"
+    assert saved[0]["logo"] == "https://example.com/abc7.png"
+    assert saved[1]["name"] == "WGN"
+    assert saved[1]["channel"] == "9.1"
+    assert "logo" not in saved[1]
+    assert saved[0]["id"] != saved[1]["id"]
+
+
+async def test_options_edit_favorite_preserves_id(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Editing a favorite updates its fields while keeping its stable ID intact."""
+    entry, _client = setup_integration
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_FAVORITES: [
+                {"id": "fav1", "name": "ABC 7", "channel": "7.1", "logo": "/local/abc7.png"},
+                {"id": "fav2", "name": "WGN", "channel": "9.1"},
+            ]
+        },
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["add_favorite", "edit_favorite", "remove_favorite"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "edit_favorite"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "edit_favorite"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"favorite": "fav1"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "edit_favorite_details"
+
+    # Invalid edit stays on form with errors.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "WLS", "channel": "0", "logo": "/local/abc7.png"},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"channel": "invalid_channel"}
+
+    # Valid edit updates name/channel and clears logo, preserving id='fav1'.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "WLS HD", "channel": "7.2", "logo": ""},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = entry.options[CONF_FAVORITES]
+    assert saved == [
+        {"id": "fav1", "name": "WLS HD", "channel": "7.2"},
+        {"id": "fav2", "name": "WGN", "channel": "9.1"},
+    ]
+
+
+async def test_options_remove_favorites_cleans_entity_registry(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Removing favorites deletes their orphaned button entities from entity_registry."""
+    entry, _client = setup_integration
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_FAVORITES: [
+                {"id": "fav1", "name": "ABC 7", "channel": "7.1"},
+                {"id": "fav2", "name": "WGN", "channel": "9.1"},
+            ]
+        },
+    )
+
+    ent_reg = er.async_get(hass)
+    btn1 = ent_reg.async_get_or_create(
+        Platform.BUTTON,
+        DOMAIN,
+        favorite_button_unique_id(MOCK_TSN, "fav1"),
+        config_entry=entry,
+    )
+    btn2 = ent_reg.async_get_or_create(
+        Platform.BUTTON,
+        DOMAIN,
+        favorite_button_unique_id(MOCK_TSN, "fav2"),
+        config_entry=entry,
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "remove_favorite"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "remove_favorite"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"favorites": ["fav1"]}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_FAVORITES] == [{"id": "fav2", "name": "WGN", "channel": "9.1"}]
+    assert ent_reg.async_get(btn1.entity_id) is None
+    assert ent_reg.async_get(btn2.entity_id) is not None
