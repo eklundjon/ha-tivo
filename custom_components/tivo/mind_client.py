@@ -624,8 +624,17 @@ class TivoMindClient:
         await self._close_ws()
         for task in [self._refresh_task, self._runner_task, *self._bg_tasks]:
             if task is not None:
-                with suppress(asyncio.CancelledError):
+                try:
                     await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    _LOGGER.debug(
+                        "Suppressing prior task error while stopping Mind client %s:%s",
+                        self._host,
+                        self._port,
+                        exc_info=True,
+                    )
         self._refresh_task = None
         self._runner_task = None
         self._bg_tasks.clear()
@@ -636,7 +645,19 @@ class TivoMindClient:
     def _spawn_bg(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
         self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
+        task.add_done_callback(self._on_bg_task_done)
+
+    def _on_bg_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOGGER.debug(
+                    "Background TiVo Mind task failed on %s:%s: %s",
+                    self._host,
+                    self._port,
+                    exc,
+                )
 
     def _update_state(self, *, notify: bool = True, **changes: Any) -> None:
         new_state = replace(self._state, **changes)
@@ -644,7 +665,14 @@ class TivoMindClient:
             return
         self._state = new_state
         if notify and self._on_state_change is not None:
-            self._on_state_change(new_state)
+            try:
+                self._on_state_change(new_state)
+            except Exception:
+                _LOGGER.exception(
+                    "Error in TiVo Mind state callback for %s:%s",
+                    self._host,
+                    self._port,
+                )
 
     def _fail_all_waiters(self, err: Exception) -> None:
         for fut in self._waiters.values():
@@ -700,6 +728,12 @@ class TivoMindClient:
                         self._port,
                         err,
                     )
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error in TiVo Mind WebSocket loop at %s:%s; reconnecting",
+                    self._host,
+                    self._port,
+                )
             finally:
                 if self._refresh_task is not None:
                     self._refresh_task.cancel()
@@ -810,7 +844,15 @@ class TivoMindClient:
 
             monitor_name = self._monitors.get(rpc_id)
             if monitor_name is not None:
-                self._handle_monitor_event(monitor_name, body)
+                try:
+                    self._handle_monitor_event(monitor_name, body)
+                except Exception:
+                    _LOGGER.exception(
+                        "Error handling TiVo Mind monitor %s event from %s:%s",
+                        monitor_name,
+                        self._host,
+                        self._port,
+                    )
 
     async def _periodic_refresh_loop(self) -> None:
         while not self._stopping and self.connected:

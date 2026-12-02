@@ -247,8 +247,17 @@ class TivoClient:
         self._reader_task = None
         if task is not None:
             task.cancel()
-            with suppress(asyncio.CancelledError):
+            try:
                 await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                _LOGGER.debug(
+                    "Suppressing prior reader task error while stopping %s:%s",
+                    self._host,
+                    self._port,
+                    exc_info=True,
+                )
         await self._close_transport()
         self._update_state(replace(self._state, connected=False))
 
@@ -343,6 +352,17 @@ class TivoClient:
                         await asyncio.sleep(delay)
                         delay = min(delay * 2, self._reconnect_max_delay)
                         continue
+                    except Exception:
+                        _LOGGER.exception(
+                            "Unexpected error connecting to TiVo at %s:%s; retrying",
+                            self._host,
+                            self._port,
+                        )
+                        await self._close_transport()
+                        self._update_state(replace(self._state, connected=False))
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, self._reconnect_max_delay)
+                        continue
 
                     if self._unavailable_logged:
                         _LOGGER.info(
@@ -356,6 +376,12 @@ class TivoClient:
                 except OSError as err:
                     _LOGGER.debug(
                         "TiVo socket error on %s:%s: %s", self._host, self._port, err
+                    )
+                except Exception:
+                    _LOGGER.exception(
+                        "Unexpected error reading from TiVo at %s:%s; reconnecting",
+                        self._host,
+                        self._port,
                     )
 
                 await self._close_transport()
@@ -434,7 +460,12 @@ class TivoClient:
             return
         self._state = new_state
         if self._on_state_change is not None:
-            self._on_state_change(new_state)
+            try:
+                self._on_state_change(new_state)
+            except Exception:
+                _LOGGER.exception(
+                    "Error in TiVo state callback for %s:%s", self._host, self._port
+                )
 
     async def _write_line_locked(self, line: str) -> None:
         """Write one CR-terminated command line while holding `_command_lock`."""

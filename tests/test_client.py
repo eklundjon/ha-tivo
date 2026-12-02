@@ -545,3 +545,88 @@ async def test_command_when_disconnected_or_closed_mid_flight() -> None:
             await client.tune_channel("7.1")
     finally:
         await client.stop()
+
+
+async def test_client_callback_exception_does_not_kill_reader(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A raising state callback must not kill the reader loop or fail stop()."""
+    reader, writer = make_stream_pair()
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    seen: list[str | None] = []
+
+    def _boom_callback(state: TivoState) -> None:
+        seen.append(state.channel)
+        raise RuntimeError("callback boom")
+
+    client = make_client(_open)
+    client.set_state_callback(_boom_callback)
+
+    with caplog.at_level(logging.ERROR, logger="custom_components.tivo.client"):
+        await client.start()
+        reader.feed_data(b"CH_STATUS 0007 0001 LOCAL\r")
+        for _ in range(50):
+            if client.state.channel == "7.1":
+                break
+            await asyncio.sleep(0.01)
+
+        assert client.state.channel == "7.1"
+        assert client._reader_task is not None
+        assert not client._reader_task.done()
+
+        # Reader keeps processing subsequent status lines after the callback error.
+        reader.feed_data(b"CH_STATUS 0009 0001 REMOTE\r")
+        for _ in range(50):
+            if client.state.channel == "9.1":
+                break
+            await asyncio.sleep(0.01)
+
+        assert client.state.channel == "9.1"
+        await client.stop()
+
+    assert client.connected is False
+    assert "Error in TiVo state callback" in caplog.text
+
+
+async def test_client_unexpected_read_error_reconnects(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unexpected reader errors reset connected=False and recover on reconnect."""
+    r1, w1 = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+    r2, w2 = make_stream_pair(initial=b"CH_STATUS 0011 0001 LOCAL\r")
+    attempts = 0
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        return (r1, w1) if attempts == 1 else (r2, w2)
+
+    client = make_client(_open)
+    real_read = client._read_until_eof
+    raised_once = False
+
+    async def _flaky_read() -> None:
+        nonlocal raised_once
+        if not raised_once:
+            raised_once = True
+            raise ValueError("unexpected parse error")
+        await real_read()
+
+    client._read_until_eof = _flaky_read  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.ERROR, logger="custom_components.tivo.client"):
+        await client.start()
+        try:
+            for _ in range(100):
+                if client.state.channel == "11.1":
+                    break
+                await asyncio.sleep(0.01)
+            assert client.connected is True
+            assert client.state.channel == "11.1"
+        finally:
+            await client.stop()
+
+    assert "Unexpected error reading from TiVo" in caplog.text

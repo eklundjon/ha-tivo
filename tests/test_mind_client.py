@@ -649,3 +649,107 @@ async def test_mind_client_reconnects_and_stops_on_auth_failure(
     assert bad_client.connected is False
     assert len(bad_session.connect_calls) == 1
     await bad_client.stop()
+
+
+async def test_mind_client_callback_and_malformed_frames_survive(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Raising callbacks, non-text WS messages, malformed frames, and bad push events survive."""
+    ws = FakeWebSocket(_default_rpc_handler())
+    session = FakeSession([ws])
+
+    def _boom_callback(_state: MindState) -> None:
+        raise RuntimeError("mind callback boom")
+
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0,
+    )
+    client.set_state_callback(_boom_callback)
+
+    with caplog.at_level(logging.ERROR, logger="custom_components.tivo.mind_client"):
+        await client.start()
+        for _ in range(100):
+            if client.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert client.connected is True
+
+        # Non-text WS frame, malformed MRPC frame, and frame missing RpcId are ignored.
+        ws._incoming.put_nowait(FakeWSMessage(aiohttp.WSMsgType.PING, b""))
+        ws.push_text("NOT_MRPC garbage")
+        ws.push_text("MRPC/2 16 2\r\nType: response\r\n\r\n{}")
+
+        # A monitor handler exception does not tear down the session.
+        monitor_ids = {
+            h["RequestType"]: int(h["RpcId"])
+            for h, _ in ws.sent
+            if h.get("ResponseCount") == "multiple"
+        }
+        orig_handler = client._handle_monitor_event
+        exploded = False
+
+        def _flaky_monitor(name: str, body: dict[str, Any]) -> None:
+            nonlocal exploded
+            if not exploded:
+                exploded = True
+                raise ValueError("bad monitor payload")
+            orig_handler(name, body)
+
+        client._handle_monitor_event = _flaky_monitor  # type: ignore[method-assign]
+        ws.push_response(
+            monitor_ids["whatsOnSearch"],
+            {"type": "whatsOnList", "whatsOn": [{"playbackType": "idle"}]},
+            is_final=False,
+        )
+        for _ in range(50):
+            if exploded:
+                break
+            await asyncio.sleep(0.01)
+        assert exploded is True
+
+        # Session is still alive and serves RPCs cleanly.
+        channels = await client.async_get_channels()
+        assert len(channels) == 1
+        assert client._runner_task is not None
+        assert not client._runner_task.done()
+
+        await client.stop()
+
+    assert client.connected is False
+    assert "Error in TiVo Mind state callback" in caplog.text
+    assert "Error handling TiVo Mind monitor" in caplog.text
+
+
+async def test_mind_client_unexpected_loop_error_reconnects(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unexpected non-network error in _run_loop logs, backs off, and reconnects."""
+    ws = FakeWebSocket(_default_rpc_handler())
+    session = FakeSession([RuntimeError("unexpected ws bug"), ws])
+
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        reconnect_max_delay=0.02,
+        periodic_refresh_interval=0,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="custom_components.tivo.mind_client"):
+        await client.start()
+        try:
+            for _ in range(100):
+                if client.connected:
+                    break
+                await asyncio.sleep(0.01)
+            assert client.connected is True
+            assert len(session.connect_calls) == 2
+        finally:
+            await client.stop()
+
+    assert "Unexpected error in TiVo Mind WebSocket loop" in caplog.text
