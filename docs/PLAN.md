@@ -119,7 +119,7 @@ Store `TivoRuntimeData(client, coordinator)` on typed `entry.runtime_data` (`typ
 
 All entities share one `DeviceInfo` (identifiers `{(DOMAIN, unique_id)}`, `manufacturer="TiVo"`, plus `model`, `sw_version`, and `serial_number` when known from Zeroconf), set `_attr_has_entity_name = True`, and use `translation_key` backed by `strings.json` / `translations/en.json`.
 
-- **`remote`** *(Phase 1)* - `async_send_command` relays `IRCODE` / `KEYBOARD` / `TELEPORT` (respecting `num_repeats` and `delay_s`), raising translated `HomeAssistantError` / `ServiceValidationError` on invalid commands or connection failures. Because TiVo has no power state, keep `is_on = True` while connected (`None` if disconnected/unavailable) and treat `turn_on`/`turn_off` carefully (explicitly decide: no-op vs. `IRCODE STANDBY`; avoid `RemoteEntityFeature.ACTIVITY` since port 31339 doesn't report current screen after physical-remote presses).
+- **`remote`** *(Phase 1)* - `async_send_command` relays explicit `IRCODE` / `KEYBOARD` / `TELEPORT` / `SETCH` / `FORCECH` commands as well as bare `IRCODE` tokens (respecting `num_repeats` and `delay_s`), raising translated `ServiceValidationError` / `HomeAssistantError` on invalid commands or connection failures. Because TiVo has no discrete power state, `is_on` reports `True` while connected (`None` when unavailable) and `turn_on`/`turn_off` are no-ops so dashboards and groups never accidentally toggle `STANDBY` (avoid `RemoteEntityFeature.ACTIVITY` since port 31339 doesn't report current screen after physical-remote presses).
 - **`button` (per favorite)** *(Phase 1)* - press tunes the channel (`SETCH`, or `TELEPORT LIVETV` → `LIVETV_READY` → `SETCH` if needed). Set `_attr_entity_picture` from the favorite's `logo` so channel logos work on dashboards in Phase 1. Key `unique_id` on a stable favorite ID (e.g. UUID) so renaming a favorite doesn't create orphan entities.
 - **`sensor` (current channel) + `binary_sensor` (recording)** *(Phase 1)* - direct projections of `CH_STATUS` via `CoordinatorEntity`.
 - **`media_player`** *(Phase 2)* - transport via `IRCODE`, channel tuning via `async_play_media` (`MediaType.CHANNEL`), `source_list` = `TELEPORT` screens, artwork from the favorites logo map. No volume feature.
@@ -203,7 +203,6 @@ Subscription-free local alternative to Schedules Direct: combine `CH_STATUS` (li
 
 ## Open questions
 
-- **`RemoteEntity` power semantics:** should `remote.turn_on`/`turn_off` be no-ops, raise unsupported, or send `IRCODE STANDBY`?
 - **Recording-state `CH_STATUS` details:** confirm exact `CH_STATUS ... RECORDING` behavior on a live recording (and `CH_FAILED RECORDING <title>` if both tuners are busy).
 - **(Future, Mind RPC):** which client cert / partner identity has entitlement for `offerSearch` on this Series 4 firmware (`mindversion=7/25`)?
 
