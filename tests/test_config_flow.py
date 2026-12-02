@@ -220,8 +220,10 @@ async def test_zeroconf_aborts_if_already_added_manually(hass: HomeAssistant) ->
 # ── Reconfigure flow ───────────────────────────────────────────────────────────
 
 
-async def test_reconfigure_new_ip(hass: HomeAssistant, setup_integration) -> None:
-    """Reconfiguring to a new IP validates the new endpoint and updates the entry."""
+async def test_reconfigure_new_ip(
+    hass: HomeAssistant, setup_integration, caplog
+) -> None:
+    """Reconfiguring to a new IP validates the endpoint and reloads without deprecation warning."""
     entry, _client = setup_integration
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
@@ -242,13 +244,14 @@ async def test_reconfigure_new_ip(hass: HomeAssistant, setup_integration) -> Non
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
 
-    # Reachable new IP updates and reloads.
+    # Reachable new IP updates and reloads once via the entry's update listener.
+    caplog.clear()
     with (
         patch(
             "custom_components.tivo.config_flow.validate_connection",
             new=AsyncMock(return_value=None),
         ) as mock_validate,
-        patch("custom_components.tivo.async_setup_entry", return_value=True),
+        patch("custom_components.tivo.async_setup_entry", return_value=True) as mock_setup,
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -259,8 +262,78 @@ async def test_reconfigure_new_ip(hass: HomeAssistant, setup_integration) -> Non
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     mock_validate.assert_awaited_once_with("192.168.42.200", MOCK_PORT)
+    mock_setup.assert_awaited_once()
     assert entry.data[CONF_HOST] == "192.168.42.200"
     assert entry.title == "Renamed TiVo"
+    assert "has an update listener" not in caplog.text
+
+
+async def test_manual_entry_reconfigure_allows_reusing_old_ip(
+    hass: HomeAssistant, mock_tivo_client
+) -> None:
+    """Manual entries avoid mutable host:port unique_ids so old IPs can be reused after move."""
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+    ):
+        created = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        created = await hass.config_entries.flow.async_configure(
+            created["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_PORT: DEFAULT_PORT, CONF_NAME: "Manual TiVo"},
+        )
+        await hass.async_block_till_done()
+
+    assert created["type"] is FlowResultType.CREATE_ENTRY
+    entry = created["result"]
+    assert entry.unique_id is None
+
+    # Move the manual entry to a new IP via reconfigure.
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client) as mock_cls,
+    ):
+        reconf = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        reconf = await hass.config_entries.flow.async_configure(
+            reconf["flow_id"],
+            {CONF_HOST: "192.168.42.201", CONF_PORT: DEFAULT_PORT, CONF_NAME: "Manual TiVo"},
+        )
+        await hass.async_block_till_done()
+
+    assert reconf["type"] is FlowResultType.ABORT
+    assert reconf["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == "192.168.42.201"
+    mock_cls.assert_called_once_with("192.168.42.201", DEFAULT_PORT)
+
+    # Adding another TiVo at the old IP is no longer blocked by a stale unique_id.
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+    ):
+        second = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        second = await hass.config_entries.flow.async_configure(
+            second["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_PORT: DEFAULT_PORT, CONF_NAME: "Second TiVo"},
+        )
+        await hass.async_block_till_done()
+
+    assert second["type"] is FlowResultType.CREATE_ENTRY
+    assert second["data"][CONF_HOST] == MOCK_HOST
 
 
 async def test_reconfigure_same_endpoint_skips_self_probe(

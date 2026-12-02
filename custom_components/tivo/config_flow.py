@@ -85,11 +85,6 @@ def _user_schema(
     )
 
 
-def _endpoint_unique_id(host: str, port: int) -> str:
-    """Fallback unique_id for manually added entries without a TSN."""
-    return f"{host.strip().lower()}:{port}"
-
-
 def _friendly_model(raw_platform: str | None) -> str | None:
     """Map an mDNS platform string (e.g. 'tcd/Series4') to a readable model name."""
     if not raw_platform:
@@ -141,6 +136,25 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             return {"base": "unknown"}
         return {}
 
+    def _async_update_and_abort(
+        self,
+        entry: ConfigEntry,
+        *,
+        reason: str,
+        title: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Update an entry, letting its update listener reload it (or schedule if unloaded)."""
+        kwargs: dict[str, Any] = {}
+        if title is not None:
+            kwargs["title"] = title
+        if data is not None:
+            kwargs["data"] = data
+        self.hass.config_entries.async_update_entry(entry, **kwargs)
+        if not entry.update_listeners:
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason=reason)
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -158,8 +172,6 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors and mak:
                 errors = await self._async_validate_mak(host, mak)
             if not errors:
-                await self.async_set_unique_id(_endpoint_unique_id(host, port))
-                self._abort_if_unique_id_configured()
                 entry_data: dict[str, Any] = {CONF_HOST: host, CONF_PORT: port}
                 if mak:
                     entry_data[CONF_MAK] = mak
@@ -207,9 +219,9 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         if sw_version:
             data[CONF_SW_VERSION] = sw_version
 
-        unique_id = tsn or _endpoint_unique_id(host, port)
-        await self.async_set_unique_id(unique_id)
-        self._abort_if_unique_id_configured(updates=data)
+        if tsn:
+            await self.async_set_unique_id(tsn)
+            self._abort_if_unique_id_configured(updates=data)
 
         # Avoid prompting for a box that was already added manually without a TSN.
         self._async_abort_entries_match({CONF_HOST: host, CONF_PORT: port})
@@ -306,8 +318,9 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                     new_data[CONF_MAK] = mak
                 else:
                     new_data.pop(CONF_MAK, None)
-                return self.async_update_reload_and_abort(
+                return self._async_update_and_abort(
                     entry,
+                    reason="reconfigure_successful",
                     title=name,
                     data=new_data,
                 )
