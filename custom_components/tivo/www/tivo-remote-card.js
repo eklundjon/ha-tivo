@@ -3,6 +3,12 @@
 // and TV power/volume controls) with responsive side-by-side dashboard aspect
 // ratio, live channel/program status bar, and auto-populated favorite presets.
 
+export const DEFAULT_GRID_OPTIONS = Object.freeze({
+  columns: 12,
+  rows: "auto",
+  min_columns: 6,
+});
+
 export function esc(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -1407,15 +1413,18 @@ if (typeof HTMLElement !== "undefined") {
     }
 
     getCardSize() {
-      return 6;
+      let size = 9;
+      if (this._config?.show_header !== false) size += 1;
+      if (this._config?.show_favorites !== false && this._hass && this._config?.entity) {
+        const favCount = discoverDeviceEntities(this._hass, this._config.entity).favoriteButtonIds
+          .length;
+        if (favCount > 0) size += 1 + Math.ceil(favCount / 3);
+      }
+      return size;
     }
 
     getGridOptions() {
-      return {
-        columns: 9,
-        rows: 5,
-        min_columns: 4,
-      };
+      return { ...DEFAULT_GRID_OPTIONS };
     }
   }
 

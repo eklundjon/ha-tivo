@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  DEFAULT_GRID_OPTIONS,
   computeRenderSignature,
   discoverDeviceEntities,
   esc,
@@ -321,5 +322,15 @@ describe("computeRenderSignature", () => {
 
     hass.states["sensor.living_room_hypnotoad_channel"].attributes.playback_speed = 0;
     assert.notEqual(computeRenderSignature(hass, cfg, ""), sig3);
+  });
+});
+
+describe("DEFAULT_GRID_OPTIONS", () => {
+  it("uses auto rows so Sections view hugs full remote + favorites height", () => {
+    assert.deepEqual(DEFAULT_GRID_OPTIONS, {
+      columns: 12,
+      rows: "auto",
+      min_columns: 6,
+    });
   });
 });
