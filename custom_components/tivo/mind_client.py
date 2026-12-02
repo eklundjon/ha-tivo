@@ -1088,49 +1088,67 @@ class TivoMindClient:
         return channels
 
     async def async_get_grid_now(
-        self, anchor_channel: str | None = None, row_count: int = 50
+        self, anchor_channel: str | None = None, row_count: int = 100
     ) -> list[tuple[MindChannel, MindProgram | None]]:
-        """Return current EPG guide rows from gridRowSearch."""
+        """Return current EPG guide rows from gridRowSearch (paginated at 50 rows/page)."""
         body_id = self._state.body_id or "-"
         now = datetime.now(UTC)
-        payload: dict[str, Any] = {
-            "bodyId": body_id,
-            "minEndTime": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "maxStartTime": (now + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S"),
-            "orderBy": ["channelNumber"],
-            "rowCount": row_count,
-            "levelOfDetail": "low",
-        }
-        if anchor_channel:
-            payload["anchorChannel"] = anchor_channel.replace(".", "-")
-        resp = await self._call_checked("gridRowSearch", payload)
+        min_end = now.strftime("%Y-%m-%d %H:%M:%S")
+        max_start = (now + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+
         rows: list[tuple[MindChannel, MindProgram | None]] = []
-        for row in resp.get("gridRow", []):
-            if not isinstance(row, dict):
-                continue
-            ch_raw = row.get("channel")
-            if not isinstance(ch_raw, dict):
-                continue
-            ch = _parse_channel(ch_raw)
-            if ch is None:
-                continue
-            offers = row.get("offer")
-            prog: MindProgram | None = None
-            if isinstance(offers, list) and offers and isinstance(offers[0], dict):
-                prog = _parse_program(
-                    offers[0], fallback_channel=ch.channel, fallback_call_sign=ch.call_sign
-                )
-            rows.append((ch, prog))
+        offset = 0
+        remaining = max(1, row_count)
+        while remaining > 0:
+            page_size = min(remaining, 50)
+            payload: dict[str, Any] = {
+                "bodyId": body_id,
+                "minEndTime": min_end,
+                "maxStartTime": max_start,
+                "orderBy": ["channelNumber"],
+                "count": page_size,
+                "levelOfDetail": "low",
+            }
+            if offset > 0:
+                payload["offset"] = offset
+            if anchor_channel and offset == 0:
+                payload["anchorChannel"] = anchor_channel.replace(".", "-")
+            resp = await self._call_checked("gridRowSearch", payload)
+            batch = resp.get("gridRow", [])
+            if not isinstance(batch, list) or not batch:
+                break
+            for row in batch:
+                if not isinstance(row, dict):
+                    continue
+                ch_raw = row.get("channel")
+                if not isinstance(ch_raw, dict):
+                    continue
+                ch = _parse_channel(ch_raw)
+                if ch is None:
+                    continue
+                offers = row.get("offer")
+                prog: MindProgram | None = None
+                if isinstance(offers, list) and offers and isinstance(offers[0], dict):
+                    prog = _parse_program(
+                        offers[0],
+                        fallback_channel=ch.channel,
+                        fallback_call_sign=ch.call_sign,
+                    )
+                rows.append((ch, prog))
+            if resp.get("isBottom") or len(batch) < page_size:
+                break
+            offset += len(batch)
+            remaining -= len(batch)
         return rows
 
     async def async_get_folder_items(
-        self, parent_folder_id: str | None = None, count: int = 100
+        self, parent_folder_id: str | None = None, count: int = 50
     ) -> list[MindFolderItem]:
         """Return My Shows folders/recordings at root or inside `parent_folder_id`."""
         body_id = self._state.body_id or "-"
         payload: dict[str, Any] = {
             "bodyId": body_id,
-            "count": count,
+            "count": max(1, min(count, 50)),
             "levelOfDetail": "medium",
         }
         if parent_folder_id is None:

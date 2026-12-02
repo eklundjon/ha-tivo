@@ -489,7 +489,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     async def _browse_live_tv(self, client: Any) -> BrowseMedia:
         rows: list[tuple[MindChannel, MindProgram | None]]
         try:
-            rows = await client.async_get_grid_now(row_count=60)
+            rows = await client.async_get_grid_now(row_count=100)
         except TivoMindError:
             try:
                 channels = await client.async_get_channels()

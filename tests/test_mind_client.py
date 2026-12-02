@@ -565,16 +565,20 @@ async def test_mind_client_push_monitors_and_queries(caplog: pytest.LogCaptureFi
     assert channels[0].channel == "7.1"
     assert channels[0].is_favorite is True
 
-    grid = await client.async_get_grid_now(anchor_channel="7.1")
+    grid = await client.async_get_grid_now(anchor_channel="7.1", row_count=80)
     assert len(grid) == 1
     assert grid[0][0].channel == "7.1"
     assert grid[0][1] is not None
     assert grid[0][1].title == "Good Day Austin"
+    grid_calls = [b for h, b in ws.sent if h["RequestType"] == "gridRowSearch"]
+    assert grid_calls[-1]["count"] == 50
 
-    root_items = await client.async_get_folder_items()
+    root_items = await client.async_get_folder_items(count=100)
     assert len(root_items) == 2
     assert root_items[0].is_folder is True
     assert root_items[1].is_suggestion is True
+    folder_calls = [b for h, b in ws.sent if h["RequestType"] == "recordingFolderItemSearch"]
+    assert folder_calls[-1]["count"] == 50
 
     sub_items = await client.async_get_folder_items(parent_folder_id="tivo:rf.100")
     assert len(sub_items) == 1
