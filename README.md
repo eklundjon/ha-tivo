@@ -66,7 +66,7 @@ The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-
 
 Pick one TiVo `remote` entity in the visual editor, and the card automatically finds the sibling entities on the same device:
 
-- **Status bar:** live channel number and matching favorite name/logo - plus the live show or playing recording title and `PAUSED` / `SLOW` / `FF` badges when Mind WebSocket enrichment is enabled - alongside a `REC` indicator when any tuner is recording.
+- **Status bar:** live channel number and matching favorite name/logo - plus the live show or playing recording title and `PAUSED` / `SLOW` / `FF` badges when Mind WebSocket enrichment is enabled - alongside `Standby` when the remote is off and a `REC` indicator when any tuner is recording.
 - **Controls:** arched `Live TV` / `Info` / `TiVo` bubble / `Guide` / `My Shows` crown, continuous circular D-pad ring with satin gunmetal `Select` dome, `Clear` / `Last`, blue `CH ▲/▼` rocker, contoured red `Thumbs Down` / `REC` / green `Thumbs Up` in the waist, and the Premiere squircle trick-play cluster (`Play`, `Rewind`, circular muted-yellow `Pause`, `Fast Forward`, `Slow`) with `Replay` (8 s) and `Advance` (30 s). Wide cards (`≥ 510 px`) lay navigation and trick-play side-by-side; narrower cards stack them in classic vertical peanut order.
 - **Favorites tray:** auto-populated from your configured favorite `button` entities, sorted numerically by channel, with channel logos (and hidden when no favorites are configured).
 
@@ -118,7 +118,11 @@ data:
   delay_secs: 0.4
 ```
 
-Because TiVo DVRs stay on and have no discrete power state over port 31339, `remote` reports `on` while connected and treats `remote.turn_on` / `remote.turn_off` as no-ops so dashboards and groups never toggle `STANDBY` by accident. Send `STANDBY` explicitly with `remote.send_command` if you want it.
+`remote` exposes assumed-state discrete power (`remote.turn_on` / `remote.turn_off`, preserved across Home Assistant restarts):
+
+- **`remote.turn_on`:** sends `IRCODE TIVO` to wake the box to TiVo Central (skipped when Mind WebSocket already confirms the box is awake).
+- **`remote.turn_off`:** lands on TiVo Central via `IRCODE TIVO` (waiting for Mind WebSocket `idle`, or 3 s without a MAK) and then sends `IRCODE STANDBY`. Because TiVo's `STANDBY` key is a toggle, normalizing through TiVo Central puts the box into standby reliably from any state (and scheduled recordings keep running in standby).
+- **Assumed state:** neither port 31339 nor port 1502 can distinguish standby from submenus like Settings (`loopset`), so a physical-remote standby isn't visible until the next `turn_off`. Wakes via our own wake-capable commands (`TIVO`, `LIVETV`, channel tunes), live `CH_STATUS` pushes, or Mind WebSocket `idle`/`liveCache`/`recording` transitions flip state back to `on`.
 
 ### Media player (`media_player.<name>`)
 

@@ -181,6 +181,9 @@ export function formatChannelSummary(remoteState, channelState) {
   if (unavailable) {
     return { text: "Offline", logo: null, unavailable: true };
   }
+  if (remoteState.state === "off") {
+    return { text: "Standby", logo: null, unavailable: false };
+  }
 
   const attrs = channelState?.attributes ?? {};
   const playbackType = attrs.playback_type;
@@ -1224,7 +1227,10 @@ if (typeof HTMLElement !== "undefined") {
       const deviceName = remoteState.attributes?.friendly_name ?? "TiVo";
       const title = this._config.title || deviceName;
       const summary = formatChannelSummary(remoteState, channelState);
-      const playbackBadge = summary.unavailable ? null : formatPlaybackBadge(channelState);
+      const playbackBadge =
+        summary.unavailable || remoteState.state === "off"
+          ? null
+          : formatPlaybackBadge(channelState);
       const isRecording = recordingState?.state === "on";
       const showFavorites =
         this._config.show_favorites !== false && siblings.favoriteButtonIds.length > 0;

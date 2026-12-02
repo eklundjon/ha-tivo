@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from contextlib import suppress
 from typing import Any
 
 from homeassistant.components.remote import (
@@ -13,15 +14,18 @@ from homeassistant.components.remote import (
     DEFAULT_NUM_REPEATS,
     RemoteEntity,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.const import STATE_OFF
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import TivoConfigEntry
 from .client import TivoCommandError, TivoConnectionError
 from .const import DOMAIN
-from .coordinator import TivoCoordinator
+from .coordinator import TivoCoordinator, TivoMindCoordinator
 from .entity import TivoEntity, device_identifier
+from .mind_client import MindState
 
 PARALLEL_UPDATES = 1
 
@@ -37,6 +41,17 @@ _VALIDATION_ERROR_CODES = frozenset(
     }
 )
 
+# Bench-verified IRCODEs that wake a TiVo Premiere from standby.
+# Most other keys (CLEAR, navigation, transport, TELEPORT TIVO) are ignored in standby.
+_WAKE_IRCODES = frozenset({"TIVO", "LIVETV"})
+
+# Mind WS playbackType values that only occur while the DVR is awake.
+# ("loopset" occurs in both standby and submenus like Settings/To-Do.)
+_AWAKE_MIND_PLAYBACK_TYPES = frozenset({"idle", "liveCache", "recording"})
+
+# Delay after IRCODE TIVO before IRCODE STANDBY when waiting for TiVo Central to settle.
+_TURN_OFF_SETTLE_DELAY = 3.0
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -44,28 +59,230 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the TiVo remote entity from a config entry."""
-    async_add_entities([TivoRemoteEntity(entry.runtime_data.coordinator, entry)])
+    async_add_entities(
+        [
+            TivoRemoteEntity(
+                entry.runtime_data.coordinator,
+                entry,
+                entry.runtime_data.mind_coordinator,
+            )
+        ]
+    )
 
 
-class TivoRemoteEntity(TivoEntity, RemoteEntity):
-    """TiVo DVR remote control over port 31339."""
+class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
+    """TiVo DVR remote control over port 31339 with assumed discrete power."""
 
     _attr_name = None
+    _attr_assumed_state = True
+    _turn_off_settle_delay: float = _TURN_OFF_SETTLE_DELAY
 
-    def __init__(self, coordinator: TivoCoordinator, entry: TivoConfigEntry) -> None:
+    def __init__(
+        self,
+        coordinator: TivoCoordinator,
+        entry: TivoConfigEntry,
+        mind_coordinator: TivoMindCoordinator | None = None,
+    ) -> None:
         super().__init__(coordinator, entry)
+        self._mind_coordinator = mind_coordinator
         self._attr_unique_id = f"{device_identifier(entry)}_remote"
+        self._assumed_on: bool = True
+        self._last_status_seq: int = coordinator.data.status_seq
+        self._last_mind_playback_type: str | None = None
+        self._mind_idle_waiters: list[asyncio.Event] = []
+
+    def _active_mind_state(self) -> MindState | None:
+        if self._mind_coordinator is None:
+            return None
+        state = self._mind_coordinator.data
+        return state if state.connected else None
+
+    async def async_added_to_hass(self) -> None:
+        """Restore assumed power state across HA restarts and observe wake signals."""
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state is not None and last_state.state == STATE_OFF:
+            self._assumed_on = False
+
+        # Live connect-time evidence overrides a restored off state: port 31339 only
+        # pushes CH_STATUS on connect when awake on Live TV, and port 1502 only
+        # reports idle/liveCache/recording when awake.
+        data = self.coordinator.data
+        if data.connected and data.channel is not None and data.reason != "RECORDING":
+            self._assumed_on = True
+        self._last_status_seq = data.status_seq
+
+        if self._mind_coordinator is not None:
+            mind = self._mind_coordinator.data
+            if mind.connected:
+                self._last_mind_playback_type = mind.playback_type
+                if mind.playback_type in _AWAKE_MIND_PLAYBACK_TYPES:
+                    self._assumed_on = True
+            self.async_on_remove(
+                self._mind_coordinator.async_add_listener(self._handle_mind_update)
+            )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Flip assumed state on when a fresh non-recording CH_STATUS arrives."""
+        data = self.coordinator.data
+        if data.status_seq != self._last_status_seq:
+            self._last_status_seq = data.status_seq
+            if data.connected and data.channel is not None and data.reason != "RECORDING":
+                self._assumed_on = True
+        super()._handle_coordinator_update()
+
+    @callback
+    def _handle_mind_update(self) -> None:
+        """Observe Mind WS wake transitions and satisfy turn_off Central waiters."""
+        assert self._mind_coordinator is not None
+        mind = self._mind_coordinator.data
+        if not mind.connected:
+            self._last_mind_playback_type = None
+            return
+
+        playback_type = mind.playback_type
+        prev = self._last_mind_playback_type
+        if playback_type != prev:
+            self._last_mind_playback_type = playback_type
+            if playback_type in _AWAKE_MIND_PLAYBACK_TYPES:
+                self._assumed_on = True
+                self.async_write_ha_state()
+            if playback_type == "idle":
+                for waiter in self._mind_idle_waiters:
+                    waiter.set()
 
     @property
     def is_on(self) -> bool | None:
-        """TiVo DVRs stay powered on; report on while connected."""
-        return True if self.available else None
+        """Return assumed power state while connected, or None if unavailable."""
+        return self._assumed_on if self.available else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """No-op: TiVo has no discrete power-on over port 31339."""
+        """Wake the TiVo via IRCODE TIVO, skipping if Mind WS already confirms awake."""
+        mind = self._active_mind_state()
+        if (
+            mind is not None
+            and self._assumed_on
+            and mind.playback_type in _AWAKE_MIND_PLAYBACK_TYPES
+        ):
+            return
+
+        try:
+            await self.coordinator.client.send_ircode("TIVO")
+        except (TivoCommandError, TivoConnectionError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={
+                    "command": "IRCODE TIVO",
+                    "error": str(err),
+                },
+            ) from err
+
+        self._assumed_on = True
+        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """No-op: avoid toggling STANDBY accidentally from dashboards or groups."""
+        """Put the TiVo into standby cleanly via TiVo Central -> IRCODE STANDBY.
+
+        IRCODE STANDBY is a toggle, so we first land on TiVo Central via IRCODE TIVO
+        (which wakes a sleeping box to Central and returns an awake box to Central)
+        before sending STANDBY. Never uses uiNavigate standby, which wedges network
+        wake if sent while already in standby.
+        """
+        mind = self._active_mind_state()
+        if (
+            mind is not None
+            and not self._assumed_on
+            and mind.playback_type not in _AWAKE_MIND_PLAYBACK_TYPES
+        ):
+            return
+
+        client = self.coordinator.client
+        need_central = mind is None or mind.playback_type != "idle"
+
+        if need_central:
+            waiter: asyncio.Event | None = None
+            if mind is not None:
+                waiter = asyncio.Event()
+                self._mind_idle_waiters.append(waiter)
+            try:
+                try:
+                    await client.send_ircode("TIVO")
+                except (TivoCommandError, TivoConnectionError) as err:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="command_failed",
+                        translation_placeholders={
+                            "command": "IRCODE TIVO",
+                            "error": str(err),
+                        },
+                    ) from err
+
+                if waiter is not None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            waiter.wait(), timeout=self._turn_off_settle_delay
+                        )
+                elif self._turn_off_settle_delay > 0:
+                    await asyncio.sleep(self._turn_off_settle_delay)
+            finally:
+                if waiter is not None and waiter in self._mind_idle_waiters:
+                    self._mind_idle_waiters.remove(waiter)
+
+        try:
+            await client.send_ircode("STANDBY")
+        except (TivoCommandError, TivoConnectionError) as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={
+                    "command": "IRCODE STANDBY",
+                    "error": str(err),
+                },
+            ) from err
+
+        self._last_status_seq = self.coordinator.data.status_seq
+        active_mind = self._active_mind_state()
+        if active_mind is not None:
+            self._last_mind_playback_type = active_mind.playback_type
+        self._assumed_on = False
+        self.async_write_ha_state()
+
+    def _track_command_power_effect(self, cleaned: str) -> None:
+        """Update assumed power state only for commands known to wake or toggle standby."""
+        changed = False
+        if " " not in cleaned:
+            code = cleaned.upper()
+            if code in _WAKE_IRCODES:
+                if not self._assumed_on:
+                    self._assumed_on = True
+                    changed = True
+            elif code == "STANDBY":
+                self._assumed_on = not self._assumed_on
+                changed = True
+        else:
+            verb, arg = cleaned.split(None, 1)
+            verb_u = verb.upper()
+            arg_u = arg.strip().upper()
+            if verb_u == "IRCODE":
+                if arg_u in _WAKE_IRCODES:
+                    if not self._assumed_on:
+                        self._assumed_on = True
+                        changed = True
+                elif arg_u == "STANDBY":
+                    self._assumed_on = not self._assumed_on
+                    changed = True
+            elif verb_u in ("SETCH", "FORCECH") and not self._assumed_on:
+                self._assumed_on = True
+                changed = True
+
+        if changed:
+            self._last_status_seq = self.coordinator.data.status_seq
+            active_mind = self._active_mind_state()
+            if active_mind is not None:
+                self._last_mind_playback_type = active_mind.playback_type
+            self.async_write_ha_state()
 
     async def async_send_command(self, command: Iterable[str], **kwargs: Any) -> None:
         """Send one or more TiVo remote commands.
@@ -116,6 +333,8 @@ class TivoRemoteEntity(TivoEntity, RemoteEntity):
                         "error": str(err),
                     },
                 ) from err
+
+            self._track_command_power_effect(cleaned)
 
             if delay_secs > 0 and idx < len(sequence) - 1:
                 await asyncio.sleep(delay_secs)

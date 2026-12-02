@@ -65,6 +65,7 @@ class TivoState:
     reason: str | None = None
     recording: bool = False
     last_raw_status: str | None = None
+    status_seq: int = 0
 
 
 def _parse_error_line(line: str) -> tuple[str, str] | None:
@@ -448,6 +449,7 @@ class TivoClient:
                     reason=status.reason,
                     recording=status.is_recording,
                     last_raw_status=status.raw,
+                    status_seq=self._state.status_seq + 1,
                 )
             )
 

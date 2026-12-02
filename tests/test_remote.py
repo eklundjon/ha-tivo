@@ -15,17 +15,22 @@ from homeassistant.components.remote import (
     DOMAIN as REMOTE_DOMAIN,
 )
 from homeassistant.const import (
+    ATTR_ASSUMED_STATE,
     ATTR_ENTITY_ID,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
+    STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import mock_restore_cache
 
 from custom_components.tivo.client import TivoCommandError, TivoConnectionError, TivoState
+from custom_components.tivo.mind_client import MindState
+from custom_components.tivo.remote import TivoRemoteEntity
 
 from .conftest import MOCK_TSN
 
@@ -47,6 +52,7 @@ async def test_remote_entity_state_and_availability(
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     assert state.state == STATE_ON
+    assert state.attributes[ATTR_ASSUMED_STATE] is True
 
     client._callback(TivoState(connected=False, channel="7.1", reason="LOCAL"))
     await hass.async_block_till_done()
@@ -57,28 +63,167 @@ async def test_remote_entity_state_and_availability(
     assert hass.states.get(ENTITY_ID).state == STATE_ON
 
 
-async def test_remote_turn_on_and_turn_off_are_noops(
+async def test_remote_turn_off_and_on_port_31339_only(
     hass: HomeAssistant, setup_integration
 ) -> None:
-    """turn_on and turn_off do not send STANDBY or any other command."""
+    """Without a MAK, turn_off sends TIVO -> settle -> STANDBY and turn_on sends TIVO."""
     _entry, client = setup_integration
 
+    with patch("custom_components.tivo.remote.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        await hass.services.async_call(
+            REMOTE_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: ENTITY_ID},
+            blocking=True,
+        )
+
+    assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
+    mock_sleep.assert_awaited_once_with(TivoRemoteEntity._turn_off_settle_delay)
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    # Non-wake keys do not flip assumed state back on; wake-capable keys and STANDBY do.
+    client.send_ircode.reset_mock()
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_SEND_COMMAND,
+        {
+            ATTR_ENTITY_ID: ENTITY_ID,
+            ATTR_COMMAND: ["CLEAR", "PLAY", "TELEPORT TIVO"],
+            ATTR_DELAY_SECS: 0,
+        },
+        blocking=True,
+    )
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    # Fresh RECORDING CH_STATUS does not wake; fresh LOCAL CH_STATUS does.
+    client._callback(
+        TivoState(connected=True, channel="7.1", reason="RECORDING", recording=True, status_seq=2)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    client._callback(
+        TivoState(connected=True, channel="7.1", reason="LOCAL", recording=False, status_seq=3)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+    # Explicit STANDBY via send_command toggles assumed state; LIVETV wakes it.
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_SEND_COMMAND,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_COMMAND: ["IRCODE STANDBY"]},
+        blocking=True,
+    )
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_SEND_COMMAND,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_COMMAND: ["LIVETV"]},
+        blocking=True,
+    )
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+    # turn_on sends IRCODE TIVO when no MAK is present.
+    client.send_ircode.reset_mock()
     await hass.services.async_call(
         REMOTE_DOMAIN,
         SERVICE_TURN_ON,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
     )
+    client.send_ircode.assert_awaited_once_with("TIVO")
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_remote_power_with_mind_ws_coordination(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """With Mind WS, turn_off waits on idle, skips when asleep, and wakes on transitions."""
+    _entry, client, mind_client = setup_integration_with_mak
+
+    # Already awake on liveCache -> turn_on is a no-op (avoids jumping away from Live TV).
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_TURN_ON,
+        {ATTR_ENTITY_ID: ENTITY_ID},
+        blocking=True,
+    )
+    client.send_ircode.assert_not_awaited()
+
+    # turn_off from liveCache sends TIVO, waits for Mind 'idle' event, then sends STANDBY.
+    async def _send_ircode(code: str) -> None:
+        if code == "TIVO":
+            mind_client._callback(MindState(connected=True, playback_type="idle"))
+
+    client.send_ircode = AsyncMock(side_effect=_send_ircode)
     await hass.services.async_call(
         REMOTE_DOMAIN,
         SERVICE_TURN_OFF,
         {ATTR_ENTITY_ID: ENTITY_ID},
         blocking=True,
     )
+    assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
+    # Unrelated Mind update while still 'idle' right after STANDBY does not flip back on.
+    mind_client._callback(MindState(connected=True, playback_type="idle", disk_used_kb=123))
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    # Box enters standby ('loopset') -> stays off, and a second turn_off skips cleanly.
+    mind_client._callback(MindState(connected=True, playback_type="loopset"))
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    client.send_ircode.reset_mock()
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_TURN_OFF,
+        {ATTR_ENTITY_ID: ENTITY_ID},
+        blocking=True,
+    )
     client.send_ircode.assert_not_awaited()
-    client.send_command.assert_not_awaited()
+
+    # Physical-remote wake ('loopset' -> 'idle') flips remote back to on automatically.
+    mind_client._callback(MindState(connected=True, playback_type="idle"))
+    await hass.async_block_till_done()
     assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+    # When already on TiVo Central ('idle'), turn_off sends STANDBY directly without TIVO.
+    client.send_ircode.reset_mock()
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_TURN_OFF,
+        {ATTR_ENTITY_ID: ENTITY_ID},
+        blocking=True,
+    )
+    client.send_ircode.assert_awaited_once_with("STANDBY")
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+
+async def test_remote_restores_standby_across_restart(
+    hass: HomeAssistant, config_entry_with_mak, mock_tivo_client, mock_mind_client
+) -> None:
+    """Assumed off state survives HA restart in standby and wakes on live signal."""
+    mock_restore_cache(hass, [State(ENTITY_ID, STATE_OFF)])
+    mock_tivo_client.state = TivoState(connected=True)  # silent on connect in standby
+    mock_mind_client.state = MindState(connected=True, playback_type="loopset")
+
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        assert await hass.config_entries.async_setup(config_entry_with_mak.entry_id)
+        await hass.async_block_till_done()
+
+        assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+        # Waking to Live TV overrides restored standby immediately.
+        mock_mind_client._callback(MindState(connected=True, playback_type="liveCache"))
+        await hass.async_block_till_done()
+        assert hass.states.get(ENTITY_ID).state == STATE_ON
 
 
 async def test_remote_send_bare_and_explicit_commands(

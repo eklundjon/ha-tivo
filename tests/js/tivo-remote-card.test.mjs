@@ -230,6 +230,13 @@ describe("favoriteLabel and formatChannelSummary", () => {
     );
     assert.deepEqual(
       formatChannelSummary(
+        { state: "off", attributes: {} },
+        hass.states["sensor.living_room_hypnotoad_channel"]
+      ),
+      { text: "Standby", logo: null, unavailable: false }
+    );
+    assert.deepEqual(
+      formatChannelSummary(
         { state: "unavailable", attributes: {} },
         hass.states["sensor.living_room_hypnotoad_channel"]
       ),
