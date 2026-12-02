@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from contextlib import suppress
 from typing import Any
 
 from homeassistant.components.remote import (
@@ -89,7 +88,6 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         self._assumed_on: bool = True
         self._last_status_seq: int = coordinator.data.status_seq
         self._last_mind_playback_type: str | None = None
-        self._mind_idle_waiters: list[asyncio.Event] = []
 
     def _active_mind_state(self) -> MindState | None:
         if self._mind_coordinator is None:
@@ -148,9 +146,6 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
             if playback_type in _AWAKE_MIND_PLAYBACK_TYPES:
                 self._assumed_on = True
                 self.async_write_ha_state()
-            if playback_type == "idle":
-                for waiter in self._mind_idle_waiters:
-                    waiter.set()
 
     @property
     def is_on(self) -> bool | None:
@@ -202,33 +197,24 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         need_central = mind is None or mind.playback_type != "idle"
 
         if need_central:
-            waiter: asyncio.Event | None = None
-            if mind is not None:
-                waiter = asyncio.Event()
-                self._mind_idle_waiters.append(waiter)
             try:
-                try:
-                    await client.send_ircode("TIVO")
-                except (TivoCommandError, TivoConnectionError) as err:
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN,
-                        translation_key="command_failed",
-                        translation_placeholders={
-                            "command": "IRCODE TIVO",
-                            "error": str(err),
-                        },
-                    ) from err
+                await client.send_ircode("TIVO")
+            except (TivoCommandError, TivoConnectionError) as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="command_failed",
+                    translation_placeholders={
+                        "command": "IRCODE TIVO",
+                        "error": str(err),
+                    },
+                ) from err
 
-                if waiter is not None:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(
-                            waiter.wait(), timeout=self._turn_off_settle_delay
-                        )
-                elif self._turn_off_settle_delay > 0:
-                    await asyncio.sleep(self._turn_off_settle_delay)
-            finally:
-                if waiter is not None and waiter in self._mind_idle_waiters:
-                    self._mind_idle_waiters.remove(waiter)
+            if mind is not None and self._mind_coordinator is not None:
+                await self._mind_coordinator.async_wait_for_playback_type(
+                    "idle", max_wait=self._turn_off_settle_delay
+                )
+            elif self._turn_off_settle_delay > 0:
+                await asyncio.sleep(self._turn_off_settle_delay)
 
         try:
             await client.send_ircode("STANDBY")

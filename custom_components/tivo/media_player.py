@@ -123,6 +123,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_entity_registry_enabled_default = False
     _unrecorded_attributes = frozenset({"program_description"})
+    _wake_settle_timeout: float = 3.0
 
     def __init__(
         self,
@@ -420,6 +421,14 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                     translation_domain=DOMAIN,
                     translation_key="unsupported_media_type",
                     translation_placeholders={"media_type": str(media_type)},
+                )
+            mind = self._active_mind_state()
+            if mind is not None and mind.playback_type in (None, "loopset"):
+                # uiNavigate playback starts underneath standby without waking HDMI/LEDs;
+                # wake to TiVo Central first whenever standby is possible.
+                await self._run_ircode("TIVO")
+                await self._mind_coordinator.async_wait_for_playback_type(
+                    "idle", max_wait=self._wake_settle_timeout
                 )
             try:
                 await self._mind_coordinator.client.async_play_recording(media_id)

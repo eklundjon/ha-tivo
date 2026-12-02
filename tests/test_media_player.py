@@ -479,6 +479,17 @@ async def test_media_player_enabled_with_mak_and_mind_enrichment(
         )
         mock_mind_client.async_seek.assert_awaited_once_with(180000)
 
+        # play_media(VIDEO) while in loopset (possible standby) wakes with IRCODE TIVO
+        # and waits asynchronously for Mind 'idle' before launching uiNavigate playback.
+        async def _wake_to_idle(code: str) -> None:
+            if code == "TIVO":
+                hass.loop.call_later(
+                    0.01,
+                    mock_mind_client._callback,
+                    MindState(connected=True, playback_type="idle"),
+                )
+
+        mock_tivo_client.send_ircode = AsyncMock(side_effect=_wake_to_idle)
         await hass.services.async_call(
             MP_DOMAIN,
             SERVICE_PLAY_MEDIA,
@@ -489,7 +500,24 @@ async def test_media_player_enabled_with_mak_and_mind_enrichment(
             },
             blocking=True,
         )
+        mock_tivo_client.send_ircode.assert_awaited_once_with("TIVO")
         mock_mind_client.async_play_recording.assert_awaited_once_with("tivo:rc.42")
+
+        # When already awake ('idle'), play_media(VIDEO) launches directly without IRCODE TIVO.
+        mock_tivo_client.send_ircode.reset_mock()
+        mock_mind_client.async_play_recording.reset_mock()
+        await hass.services.async_call(
+            MP_DOMAIN,
+            SERVICE_PLAY_MEDIA,
+            {
+                ATTR_ENTITY_ID: ENTITY_ID,
+                ATTR_MEDIA_CONTENT_TYPE: MediaType.VIDEO,
+                ATTR_MEDIA_CONTENT_ID: "tivo:rc.43",
+            },
+            blocking=True,
+        )
+        mock_tivo_client.send_ircode.assert_not_awaited()
+        mock_mind_client.async_play_recording.assert_awaited_once_with("tivo:rc.43")
 
         # Seek error -> HomeAssistantError
         mock_mind_client.async_seek = AsyncMock(

@@ -135,6 +135,7 @@ Requests sent with `ResponseCount: multiple` return an initial snapshot with `Is
 #### 4. `recordingSearch` (`state: ["inProgress"]`) - live active recordings
 - **Request:** `{"bodyId": "tsn:<TSN>", "state": ["inProgress"], "count": 10, "levelOfDetail": "medium"}` with `ResponseCount: multiple`.
 - **Verified behavior:** pushes an empty `recordingList` when idle, pushes a 1-item list when Tuner 1 starts recording, pushes a 2-item list when Tuner 2 starts recording simultaneously, and pushes back down to empty when recordings stop. Each item carries `recordingId`, `title`, `description`, `channel`, `actualStartTime`, `actualEndTime`, `duration`, `offerId`, `subscriptionIdentifier`.
+- **TiVo Suggestions caveat:** `recordingSearch(state=["inProgress"])` excludes background TiVo Suggestions (`subscriptionType: "suggestions"`), even though the front-panel red recording LED lights up while a Suggestion is recording (it still appears under `recordingSearch(offerId=...)` and inside the `TiVo Suggestions` folder with `recordingStatusType: "inProgressRecording"`).
 
 ### On-demand read queries (`ResponseCount: single`)
 
@@ -215,6 +216,7 @@ Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `313
 | `uiNavigate x-tivo:classicui:standby` | Awake | Enters standby; `IRCODE TIVO` wakes normally afterward |
 | `uiNavigate x-tivo:classicui:standby` | **Standby** | Wedges network wake - `IRCODE TIVO`/`STANDBY`/`LIVETV` and `keyEventSend` all fail to wake the box (only `uiNavigate livetv` + `IRCODE TIVO`, or the physical remote, recovers it) |
 | `uiNavigate x-tivo:classicui:livetv` | Wedged standby | Reports `liveCache` while LEDs stay off (UI state changes underneath standby) |
+| `uiNavigate x-tivo:classicui:playback` | Standby | Starts playing the recording (`playbackType: "recording"`, `speed: 100`) underneath standby while LEDs and HDMI stay off; wake with `IRCODE TIVO` first |
 | `uiNavigate x-tivo:classicui:photo` | Awake (Photos app not installed) | Returns `success`, then hangs the box until a watchdog reboot |
 
 Key takeaways and guard rails:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import suppress
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -63,3 +65,28 @@ class TivoMindCoordinator(DataUpdateCoordinator[MindState]):
     def handle_state_update(self, state: MindState) -> None:
         """Push a new MindState snapshot to subscribed entities."""
         self.async_set_updated_data(state)
+
+    async def async_wait_for_playback_type(
+        self, target: str, max_wait: float = 3.0
+    ) -> bool:
+        """Wait until Mind WS reports `playback_type == target`, or return False on timeout."""
+        if self.data.connected and self.data.playback_type == target:
+            return True
+
+        ready = asyncio.Event()
+
+        @callback
+        def _check() -> None:
+            if self.data.connected and self.data.playback_type == target:
+                ready.set()
+
+        unsub = self.async_add_listener(_check)
+        try:
+            _check()
+            if ready.is_set():
+                return True
+            with suppress(TimeoutError):
+                await asyncio.wait_for(ready.wait(), timeout=max_wait)
+            return ready.is_set()
+        finally:
+            unsub()
