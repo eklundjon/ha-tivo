@@ -160,6 +160,8 @@ class TivoClient:
         start_busy_retry_delay: float = 0.25,
         command_error_window: float = 0.15,
         response_timeout: float = 5.0,
+        livetv_wake_timeout: float = 4.0,
+        livetv_wake_retry_interval: float = 0.5,
         reconnect_base_delay: float = 2.0,
         reconnect_max_delay: float = 60.0,
         traffic_log_size: int = 50,
@@ -174,6 +176,8 @@ class TivoClient:
         self._start_busy_retry_delay = start_busy_retry_delay
         self._command_error_window = command_error_window
         self._response_timeout = response_timeout
+        self._livetv_wake_timeout = livetv_wake_timeout
+        self._livetv_wake_retry_interval = livetv_wake_retry_interval
         self._reconnect_base_delay = reconnect_base_delay
         self._reconnect_max_delay = reconnect_max_delay
         self._open_connection = open_connection
@@ -616,8 +620,39 @@ class TivoClient:
             except TivoCommandError as err:
                 if err.code != "NO_LIVE" or not auto_livetv:
                     raise
-                await self._teleport_livetv_locked()
+                return await self._wake_and_retry_tune_locked(
+                    verb, wire_channel, target_channel, err
+                )
+
+    async def _wake_and_retry_tune_locked(
+        self,
+        verb: str,
+        wire_channel: str,
+        target_channel: str,
+        last_err: TivoCommandError,
+    ) -> ChannelStatus:
+        """Wake/switch to Live TV via IRCODE LIVETV and retry tuning until live.
+
+        Using IRCODE LIVETV instead of TELEPORT LIVETV works from standby (where
+        TELEPORT LIVETV never answers and stays queued until the next wake) as
+        well as menus. Because we only enter this path after CH_FAILED NO_LIVE,
+        the tuner-swap side effect of IRCODE LIVETV on Live TV cannot trigger.
+        """
+        await self._send_fire_and_forget_locked("IRCODE LIVETV")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._livetv_wake_timeout
+        err = last_err
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise err
+            await asyncio.sleep(min(self._livetv_wake_retry_interval, remaining))
+            try:
                 return await self._send_tune_locked(verb, wire_channel, target_channel)
+            except TivoCommandError as retry_err:
+                if retry_err.code != "NO_LIVE":
+                    raise
+                err = retry_err
 
     async def send_command(self, command: str) -> None:
         """Dispatch a protocol command ('IRCODE ...', 'KEYBOARD ...', 'TELEPORT ...',

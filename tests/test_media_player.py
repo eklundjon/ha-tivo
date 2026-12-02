@@ -228,6 +228,29 @@ async def test_media_player_transport_and_source(
     )
     assert client.teleport.await_args_list == [call("GUIDE"), call("NOWPLAYING")]
 
+    # Selecting Live TV when already on Live TV is a no-op (avoids tuner swap).
+    client.send_ircode.reset_mock()
+    client.teleport.reset_mock()
+    await hass.services.async_call(
+        MP_DOMAIN,
+        SERVICE_SELECT_SOURCE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_INPUT_SOURCE: "Live TV"},
+        blocking=True,
+    )
+    client.send_ircode.assert_not_awaited()
+    client.teleport.assert_not_awaited()
+
+    # Selecting Live TV from idle/standby sends IRCODE LIVETV (wakes standby cleanly).
+    client._callback(TivoState(connected=True))
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        MP_DOMAIN,
+        SERVICE_SELECT_SOURCE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_INPUT_SOURCE: "Live TV"},
+        blocking=True,
+    )
+    client.send_ircode.assert_awaited_once_with("LIVETV")
+
     # Unknown source -> translated ServiceValidationError.
     with pytest.raises(ServiceValidationError) as err:
         await hass.services.async_call(

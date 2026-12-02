@@ -143,7 +143,7 @@ data:
 
 ### Favorite buttons (`button.<name>_<favorite>`)
 
-One momentary button per favorite configured in Options, with its logo as `entity_picture` (or `mdi:television-classic` when blank) and its normalized `channel` as an attribute. Pressing tunes via `SETCH` (formatting OTA subchannels as `SETCH 7 1` on the wire); if the box is in a menu or playing a recording (`CH_FAILED NO_LIVE`), the client automatically sends `TELEPORT LIVETV`, waits for `LIVETV_READY`, and retries the tune.
+One momentary button per favorite configured in Options, with its logo as `entity_picture` (or `mdi:television-classic` when blank) and its normalized `channel` as an attribute. Pressing tunes via `SETCH` (formatting OTA subchannels as `SETCH 7 1` on the wire); if the box is in standby, a menu, or playing a recording (`CH_FAILED NO_LIVE`), the client sends `IRCODE LIVETV` and retries the tune until Live TV is ready.
 
 ### Sensors and binary sensor
 

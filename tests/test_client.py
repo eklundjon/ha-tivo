@@ -89,6 +89,8 @@ def make_client(open_connection, **kwargs) -> TivoClient:
         "start_busy_retry_delay": 0.01,
         "command_error_window": 0.03,
         "response_timeout": 0.2,
+        "livetv_wake_timeout": 0.15,
+        "livetv_wake_retry_interval": 0.01,
         "reconnect_base_delay": 0.02,
         "reconnect_max_delay": 0.05,
         "open_connection": open_connection,
@@ -412,19 +414,22 @@ async def test_tune_channel_direct_and_force() -> None:
 
 
 async def test_tune_channel_auto_livetv_ignores_stale_status() -> None:
-    """On CH_FAILED NO_LIVE, client teleports to Live TV, ignores stale CH_STATUS, and retries."""
-    in_live_tv = False
+    """On CH_FAILED NO_LIVE, client sends IRCODE LIVETV, retries SETCH, and ignores stale status."""
+    attempts = 0
+    woke = False
 
     def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
-        nonlocal in_live_tv
-        if data == b"SETCH 9 1\r" and not in_live_tv:
-            reader.feed_data(b"CH_FAILED NO_LIVE\r")
-        elif data == b"TELEPORT LIVETV\r":
-            in_live_tv = True
-            reader.feed_data(b"LIVETV_READY\r")
-        elif data == b"SETCH 9 1\r" and in_live_tv:
-            # Simulate the stale CH_STATUS from TELEPORT LIVETV arriving before 9.1 REMOTE.
-            reader.feed_data(b"CH_STATUS 0007 0001 LOCAL\rCH_STATUS 0009 0001 REMOTE\r")
+        nonlocal attempts, woke
+        if data == b"IRCODE LIVETV\r":
+            woke = True
+        elif data == b"SETCH 9 1\r":
+            attempts += 1
+            if not woke or attempts == 2:
+                # First call is in standby; second call arrives while still waking.
+                reader.feed_data(b"CH_FAILED NO_LIVE\r")
+            else:
+                # Simulate a stale CH_STATUS from waking to Live TV before 9.1 REMOTE.
+                reader.feed_data(b"CH_STATUS 0007 0001 LOCAL\rCH_STATUS 0009 0001 REMOTE\r")
 
     reader, writer = make_stream_pair(on_write=_respond)
 
@@ -437,9 +442,65 @@ async def test_tune_channel_auto_livetv_ignores_stale_status() -> None:
         status = await client.tune_channel("9.1")
         assert status.channel == "9.1"
         assert client.state.channel == "9.1"
-        assert writer.written == [b"SETCH 9 1\r", b"TELEPORT LIVETV\r", b"SETCH 9 1\r"]
+        assert writer.written == [
+            b"SETCH 9 1\r",
+            b"IRCODE LIVETV\r",
+            b"SETCH 9 1\r",
+            b"SETCH 9 1\r",
+        ]
     finally:
         await client.stop()
+
+
+async def test_tune_channel_auto_livetv_timeout_and_non_nolive_bailout() -> None:
+    """Wake retry stops on deadline (re-raising NO_LIVE) and bails immediately on other errors."""
+
+    def _always_no_live(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"SETCH 9 1\r":
+            reader.feed_data(b"CH_FAILED NO_LIVE\r")
+
+    reader, writer = make_stream_pair(on_write=_always_no_live)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open, livetv_wake_timeout=0.04, livetv_wake_retry_interval=0.01)
+    await client.start()
+    try:
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("9.1")
+        assert err.value.code == "NO_LIVE"
+        assert b"IRCODE LIVETV\r" in writer.written
+    finally:
+        await client.stop()
+
+    # Non-NO_LIVE error during retry raises immediately without waiting out the deadline.
+    woke = False
+
+    def _invalid_after_wake(reader: asyncio.StreamReader, data: bytes) -> None:
+        nonlocal woke
+        if data == b"IRCODE LIVETV\r":
+            woke = True
+        elif data == b"SETCH 9999\r":
+            if not woke:
+                reader.feed_data(b"CH_FAILED NO_LIVE\r")
+            else:
+                reader.feed_data(b"CH_FAILED INVALID_CHANNEL\r")
+
+    reader2, writer2 = make_stream_pair(on_write=_invalid_after_wake)
+
+    async def _open2(host: str, port: int):
+        return reader2, writer2
+
+    client2 = make_client(_open2, livetv_wake_timeout=1.0, livetv_wake_retry_interval=0.01)
+    await client2.start()
+    try:
+        with pytest.raises(TivoCommandError) as err:
+            await client2.tune_channel("9999")
+        assert err.value.code == "INVALID_CHANNEL"
+        assert writer2.written == [b"SETCH 9999\r", b"IRCODE LIVETV\r", b"SETCH 9999\r"]
+    finally:
+        await client2.stop()
 
 
 async def test_tune_channel_errors() -> None:

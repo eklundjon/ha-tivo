@@ -384,7 +384,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
             ) from err
 
     async def async_select_source(self, source: str) -> None:
-        """Teleport to a TiVo UI screen."""
+        """Switch to a TiVo UI screen (no-op when already on Live TV)."""
         screen = _TELEPORT_SOURCES.get(source)
         if screen is None:
             raise ServiceValidationError(
@@ -392,6 +392,11 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                 translation_key="invalid_source",
                 translation_placeholders={"source": source},
             )
+        if source == "Live TV":
+            if self.source == "Live TV":
+                return
+            await self._run_ircode("LIVETV")
+            return
         try:
             await self.coordinator.client.teleport(screen)
         except (TivoCommandError, TivoConnectionError) as err:
