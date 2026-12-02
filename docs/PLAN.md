@@ -20,9 +20,9 @@ Home Assistant custom integration for controlling a **TiVo Series 4 (Premiere)**
 
 Control a **TiVo Series 4 (Premiere)** over the LAN for **OTA (antenna)** TV. Because the Premiere has a built-in ATSC tuner, there's no CableCARD and no cable-lineup-matching problem - OTA channels are the local market's `major.minor` numbers (e.g. `7.1`).
 
-**Phase 1 deliverable:** a `remote` entity, a manual favorites list (name / channel / logo) exposed as `button` entities with channel logos, Zeroconf discovery + reconfigure flow, `diagnostics.py`, and optional channel `sensor` + recording `binary_sensor` from `CH_STATUS`. Nothing in Phase 1 depends on external services or on Mind RPC.
+**Phase 1 deliverable (shipped):** a `remote` entity, a manual favorites list (name / channel / logo) exposed as `button` entities with channel logos, Zeroconf discovery + reconfigure flow, `diagnostics.py`, channel `sensor` + recording `binary_sensor` from `CH_STATUS`, a bundled `custom:tivo-remote-card` Lovelace card, and an optional `media_player` entity (disabled by default) with channel-logo artwork. Nothing in Phase 1 depends on external services or on Mind RPC.
 
-**After Phase 1:** `media_player` with channel-logo artwork, and (maybe) local live-guide enrichment over Mind RPC or recordings over TiVoConnect (see [Future avenues](#future-avenues)).
+**Future (Phase 2+):** optional local live-guide enrichment over Mind RPC or recordings over TiVoConnect (see [Future avenues](#future-avenues)).
 
 ### Why from scratch
 
@@ -122,7 +122,8 @@ All entities share one `DeviceInfo` (identifiers `{(DOMAIN, unique_id)}`, `manuf
 - **`remote`** *(Phase 1)* - `async_send_command` relays explicit `IRCODE` / `KEYBOARD` / `TELEPORT` / `SETCH` / `FORCECH` commands as well as bare `IRCODE` tokens (respecting `num_repeats` and `delay_s`), raising translated `ServiceValidationError` / `HomeAssistantError` on invalid commands or connection failures. Because TiVo has no discrete power state, `is_on` reports `True` while connected (`None` when unavailable) and `turn_on`/`turn_off` are no-ops so dashboards and groups never accidentally toggle `STANDBY` (avoid `RemoteEntityFeature.ACTIVITY` since port 31339 doesn't report current screen after physical-remote presses).
 - **`button` (per favorite)** *(Phase 1)* - press tunes the channel (`SETCH`, or `TELEPORT LIVETV` → `LIVETV_READY` → `SETCH` if needed). Set `_attr_entity_picture` from the favorite's `logo` so channel logos work on dashboards in Phase 1. Key `unique_id` on a stable favorite ID (e.g. UUID) so renaming a favorite doesn't create orphan entities.
 - **`sensor` (current channel) + `binary_sensor` (recording)** *(Phase 1)* - direct projections of `CH_STATUS` via `CoordinatorEntity`.
-- **`media_player`** *(Phase 2)* - transport via `IRCODE`, channel tuning via `async_play_media` (`MediaType.CHANNEL`), `source_list` = `TELEPORT` screens, artwork from the favorites logo map. No volume feature.
+- **`media_player`** *(implemented, disabled by default)* - transport via `IRCODE`, channel tuning via `async_play_media` (`MediaType.CHANNEL`, by number or favorite name), `source_list` = `TELEPORT` screens, artwork from the favorites logo map (`media_image_remotely_accessible = True`). No volume or power features. Disabled by default so users who prefer the bundled remote card and favorite buttons aren't cluttered with a partial `media_player`.
+- **Bundled Lovelace card (`custom:tivo-remote-card`)** *(implemented)* - pure ES-module skeuomorphic peanut remote (`custom_components/tivo/www/tivo-remote-card.js`) registered via `StaticPathConfig` + `add_extra_js_url` + Lovelace storage resources (`card_resources.py`), auto-discovering sibling `sensor`, `binary_sensor`, and favorite `button` entities from a single `remote` entity. Tested with `node --test "tests/js/*.test.mjs"`.
 
 Anti-pattern to avoid: never model momentary remote keys as `switch` entities.
 
@@ -148,7 +149,7 @@ The box reports zero-padded channels (`0613`, and likely `0007 0001` for OTA sub
 ### Diagnostics and branding
 
 - **`diagnostics.py`:** implement `async_get_config_entry_diagnostics` using `async_redact_data` for host/IP, TSN/serial, and MAC. Include device metadata, options (favorites), current coordinator state, and recent raw protocol lines so a diagnostics file from an untested TiVo model is enough to debug it.
-- **`brand/`:** ship `custom_components/tivo/brand/{icon.png,icon@2x.png}` for HA 2026.3+ local brand icons (do not submit to `home-assistant/brands`). Note in the README that a new `brand/` folder needs a Home Assistant restart to appear.
+- **`brand/`:** ship `custom_components/tivo/brand/{icon,icon@2x,dark_icon,dark_icon@2x}.png` for HA 2026.3+ local brand icons (do not submit to `home-assistant/brands`). Note in the README that a new `brand/` folder needs a Home Assistant restart to appear.
 
 ---
 
@@ -160,7 +161,7 @@ Ordered by dependency; each step is one commit/PR.
 2. **Live-box probe + `TivoClient` connection/reader layer.** First run a small bench probe (`scripts/`) against the Premiere for mDNS records and port 31339 framing (`\r` vs `\n`, non-Live-TV `CH_STATUS`, OTA subchannel syntax). Then build `TivoClient` (persistent TCP, reader task, `CH_STATUS` parser, channel normalization helper, reconnect/backoff, `COMMAND_TIMEOUT` tolerance) with full fake-stream unit tests.
 3. **Coordinator, config flow (`user` + `zeroconf` + `reconfigure`), and `diagnostics.py`.** Wire push-mode `DataUpdateCoordinator` into `async_setup_entry`, implement `user`, `zeroconf`, and `reconfigure` steps in `config_flow.py` (with TCP validation before creating an entry), populate `strings.json` / `translations/en.json`, and ship `diagnostics.py` with redaction tests.
 4. **`remote` entity.** `async_send_command` → `IRCODE`/`KEYBOARD`/`TELEPORT`, translated exceptions, `DeviceInfo`, unit tests. First user-visible feature.
-5. **Options flow (`OptionsFlowWithReload`) for favorites.** Add/edit/remove favorites (`id`, `name`, `channel`, `logo`) persisted in `entry.options`, with entity-registry cleanup on removal.
+5. **Options flow (`OptionsFlow` + update-listener reload) for favorites.** Add/edit/remove favorites (`id`, `name`, `channel`, `logo`) persisted in `entry.options`, with entity-registry cleanup on removal.
 6. **Favorite `button` entities.** Materialize one `button` per favorite with `_attr_entity_picture` from `logo`, pressing tunes via `SETCH` (with `TELEPORT LIVETV` handling if the probe shows it's needed).
 7. **Channel `sensor` + recording `binary_sensor` (and `brand/` icons).** Projections of `CH_STATUS`, plus local brand icon assets.
 
@@ -169,12 +170,6 @@ Ordered by dependency; each step is one commit/PR.
 ---
 
 ## Future avenues (Series 4 specific)
-
-### `media_player` with channel-logo artwork *(Phase 2, no new protocol)*
-
-Layer `media_player` on top of the Phase 1 client: transport via `IRCODE`, tuning via `async_play_media` (`MediaType.CHANNEL`) → `SETCH`/`FORCECH`, `source_list` = `TELEPORT` screens, and channel logo from the favorites map when `CH_STATUS` matches a known channel. Pure device truth plus static assets, no EPG.
-
-Logos: `tv-logo/tv-logos` (512 px PNGs, dark-optimized, US local affiliates by call sign). **License caveat:** free for personal use, attribution on redistribution, contact required before linking from a published app - do not bundle PNGs in this repo; keep logo URLs or `/local/` paths user-supplied (ADR-007).
 
 ### Mind RPC (port 1413) - local live-guide enrichment
 
@@ -212,11 +207,11 @@ Subscription-free local alternative to Schedules Direct: combine `CH_STATUS` (li
 
 - **ADR-001 - Build from scratch.** Prior integrations are stale, YAML-only, switch-based, UK-specific, or cloud-coupled. Use them for protocol and wiring reference only.
 - **ADR-002 - Port 31339 for the core, not Mind RPC.** Documented, no certs/auth, stable. RPC is optional future enrichment only.
-- **ADR-003 - `remote` + `button` + `sensor`/`binary_sensor` + (Phase 2) `media_player`; never `switch` for momentary commands.**
+- **ADR-003 - `remote` + `button` + `sensor`/`binary_sensor` + optional `media_player` (disabled by default); never `switch` for momentary commands.**
 - **ADR-004 - Persistent listening client pushing into a `DataUpdateCoordinator` (`update_interval=None`), not poll or connect-per-command.**
 - **ADR-005 - `channel` is a string; normalize on ingest and format on send.** Required for OTA `major.minor` subchannels.
 - **ADR-006 - No Schedules Direct or cloud EPG.** Local-only core; live now-playing, if ever added, comes from local Mind RPC.
 - **ADR-007 - Don't bundle `tv-logos` assets.** User-supplied URLs or `/local/` paths only.
 - **ADR-008 - Enrichment never gates control.** Optional metadata layers fail open.
 - **ADR-009 - Plain `asyncio.open_connection`, not `serialx`.** TiVo exposes TCP only (no RS-232 port), so serial/RFC2217/ESPHome transports do not apply.
-- **ADR-010 - `OptionsFlowWithReload` over `ConfigSubentryFlow` for favorites.** Keeps all favorite buttons on the single TiVo device card; edit + explicit entity-registry cleanup handle lifecycle cleanly.
+- **ADR-010 - `OptionsFlow` + update-listener reload over `ConfigSubentryFlow` for favorites.** Keeps all favorite buttons on the single TiVo device card (while staying compatible with HA 2025.4, which predates `OptionsFlowWithReload`); edit + explicit entity-registry cleanup handle lifecycle cleanly.

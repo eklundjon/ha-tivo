@@ -1,19 +1,19 @@
 # TiVo
 
+<img src="custom_components/tivo/brand/icon@2x.png" alt="TiVo" width="120">
+
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
 [![Home Assistant 2025.4+](https://img.shields.io/badge/Home%20Assistant-2025.4%2B-blue.svg)](https://www.home-assistant.io)
 [![Release](https://img.shields.io/github/v/release/eklundjon/ha-tivo)](https://github.com/eklundjon/ha-tivo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Local-only Home Assistant integration for TiVo DVRs over the TiVo TCP Network Remote Control protocol (port 31339). It keeps a persistent connection so channel and tuner state push straight from the box without polling or any cloud EPG dependency.
-
-*Work in progress:* this repository is at the initial scaffold stage. See [docs/PLAN.md](docs/PLAN.md) for the Phase 1 roadmap (remote control, manual channel favorites with logos, channel/recording sensors, Zeroconf discovery, and diagnostics).
+Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remote Control protocol (port 31339). It keeps a persistent connection so channel and recording updates push straight from the box with no polling and no cloud EPG dependency. It ships with a peanut-style TiVo Remote dashboard card, a `remote` entity, manual favorite-channel buttons (with optional logos), channel and recording sensors, and an optional `media_player` entity.
 
 **You need:**
 
 - Home Assistant **2025.4** or later.
-- A TiVo DVR on the same LAN with **Allow Network Remote Control** turned on. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then enable **Network Remote Control**. Without that setting, port 31339 refuses connections.
-- A static IP or DHCP reservation for the box is recommended if you set it up manually.
+- A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
+- A static IP or DHCP reservation is useful if you configure the box manually; Zeroconf-discovered entries follow IP changes automatically by TSN.
 
 > **Already using another custom `tivo` integration (such as `BookCatKid/ha-tivo` or `groupwhere/homeassistant-tivo`)?** They install into the same `custom_components/tivo` domain, so only one can be installed at a time. Remove the existing integration and its config entry before installing this one.
 
@@ -21,16 +21,17 @@ Local-only Home Assistant integration for TiVo DVRs over the TiVo TCP Network Re
 
 **Verified:**
 
-None yet - Series 4 (Premiere) testing is next on the Phase 1 roadmap.
+| Model | Firmware | Tested by | Tuner / setup |
+|---|---|---|---|
+| TiVo Series 4 (Premiere) | `20.7.4d.RC15-746-2-746` | @eklundjon (December 2026) | OTA (antenna), port 31339 + Zeroconf |
 
 **Expected to work, not yet tested:**
 
 | Model | Why |
 |---|---|
-| TiVo Series 4 (Premiere) | Primary development target; implements the official TiVo TCP Network Remote Control Protocol v1.1 on port 31339. |
-| TiVo Series 3, Roamio, Bolt, Edge | Same documented port-31339 TCP remote protocol family. Channel formatting and mDNS fields may vary slightly by firmware. |
+| TiVo Series 3, Roamio (Series 5), Bolt (Series 6), Edge (Series 7) | Same documented TiVo TCP Network Remote Control Protocol v1.1 on port 31339. Subchannel formatting and mDNS TXT fields may vary slightly by firmware or cable/Virgin lineup. |
 
-If you test on one of these once the first release lands, a [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with a diagnostics download is how it moves to the Verified table.
+If you try one of these, a [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with a diagnostics download is how it moves into the Verified table, whether everything works or not.
 
 ## Installation
 
@@ -38,23 +39,115 @@ If you test on one of these once the first release lands, a [device support repo
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eklundjon&repository=ha-tivo&category=integration)
 
-Until this repository is in the default catalog, add it as a custom repository: `https://github.com/eklundjon/ha-tivo`, category **Integration**. Then download it.
+The button opens this repository in Home Assistant's Marketplace (2026.11 and later) or in HACS (earlier versions). Until it's in the default catalog, add it as a custom repository: `https://github.com/eklundjon/ha-tivo`, category **Integration**. Then download it.
 
-- On Home Assistant 2026.11 and later, a first install needs no restart; a new `brand/` icon folder still needs a restart to appear on the integration page.
-- With HACS on earlier versions, restart Home Assistant after downloading.
+- Restart Home Assistant after installing so the `brand/` icons appear on the integration page and the bundled card's static path mounts cleanly.
 
 ### Manual
 
 Copy `custom_components/tivo` from the [latest release](https://github.com/eklundjon/ha-tivo/releases) into your configuration's `custom_components/` directory, then restart Home Assistant.
 
-## Known limitations
+## Configuration
 
-- **Single TCP client:** TiVo's port-31339 server typically accepts one controller connection at a time. Another app holding the socket open can block Home Assistant.
-- **No network volume or true power state:** TiVo DVRs pass volume to your TV or AVR over IR and stay powered on (`STANDBY` is an IR toggle, not power state).
-- **No cloud EPG:** guide data and Zap2It/Schedules Direct lookups are intentionally out of scope. Channel artwork comes from user-configured logo URLs or `/local/` paths.
+TiVo DVRs with Network Remote Control enabled broadcast `_tivo-remote._tcp.local.` over mDNS and appear automatically under **Settings → Devices & services**. Click **Configure**, confirm or edit the box name, and Home Assistant validates port 31339 and adds the device (capturing model, firmware version, and TSN).
+
+To add a box manually instead:
+
+1. Settings → Devices & services → **Add integration** → **TiVo**.
+2. Enter the box's **Host** (IP or hostname), **Port** (default `31339`), and **Name**.
+3. Home Assistant probes port 31339 and adds the device if it connects and isn't held by another client.
+
+To change the IP, port, or display name later, use **Reconfigure** on the integration's entry. Favorites, entity IDs, and history stay intact.
+
+## TiVo Remote card
+
+The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-remote-card`) with no separate HACS install or build step. It registers itself automatically in storage-mode dashboards and appears in the card picker as **TiVo Remote** (and under "By entity" suggestions on Home Assistant 2026.6+).
+
+Pick one TiVo `remote` entity in the visual editor, and the card automatically finds the sibling entities on the same device:
+
+- **Status bar:** live channel number, matching favorite name and logo, and a `REC` indicator when the tuner is recording.
+- **Controls:** arched `Live TV` / `TiVo` bubble / `Guide` crown, circular D-pad with silver `Select` dome, `Info` / `Clear` / `Last`, blue `CH ▲/▼` rocker, red `Thumbs Down` / `REC` / green `Thumbs Up`, and the concave `Pause` circle (`Play`, `Rewind`, `Pause`, `Fast Forward`, `Slow`) with `Replay` (8 s) and `Advance` (30 s). Wide cards (`≥ 510 px`) lay navigation and trick-play side-by-side; narrower cards stack them in classic vertical peanut order.
+- **Favorites tray:** auto-populated from your configured favorite `button` entities, sorted numerically by channel, with channel logos (and hidden when no favorites are configured).
+
+```yaml
+type: custom:tivo-remote-card
+entity: remote.living_room_tivo
+show_header: true
+show_favorites: true
+```
+
+In **YAML-mode** dashboards (where Home Assistant's resource list is read-only), add the module resource manually:
+
+```yaml
+lovelace:
+  resources:
+    - url: /tivo/tivo-remote-card.js
+      type: module
+```
+
+If you already standardize on [Nerwyn/universal-remote-card](https://github.com/Nerwyn/universal-remote-card) for other devices, it also drives `remote.send_command` directly.
+
+## Favorites (Options)
+
+Open **Configure** on the TiVo entry to add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`).
+
+- Check **Add another favorite after this one** to enter several channels in one pass.
+- Editing a favorite preserves its entity ID and lets you clear or swap its logo.
+- Removing favorites deletes their button entities from Home Assistant's entity registry on reload.
+- Channel logos are user-supplied (nothing is bundled in this repo). [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) has 512 px dark-optimized PNGs for most US affiliates; check its license before redistributing.
+
+## Entities
+
+All entities attach to one TiVo device and go unavailable if the port-31339 connection drops.
+
+### Remote (`remote.<name>`)
+
+Sends arbitrary commands via `remote.send_command`, honoring `num_repeats` and `delay_secs`. Pass either a bare `IRCODE` name (`PLAY`, `PAUSE`, `UP`, `CHANNELUP`, `REPLAY`, `ADVANCE`, `RECORD`, `STANDBY`, ...) or an explicit protocol line (`IRCODE ...`, `KEYBOARD ...`, `TELEPORT TIVO|LIVETV|GUIDE|NOWPLAYING`, `SETCH 7.1`, `FORCECH 7.1`).
+
+```yaml
+action: remote.send_command
+target:
+  entity_id: remote.living_room_tivo
+data:
+  command:
+    - TELEPORT GUIDE
+    - DOWN
+    - SELECT
+  delay_secs: 0.4
+```
+
+Because TiVo DVRs stay on and have no discrete power state over port 31339, `remote` reports `on` while connected and treats `remote.turn_on` / `remote.turn_off` as no-ops so dashboards and groups never toggle `STANDBY` by accident. Send `STANDBY` explicitly with `remote.send_command` if you want it.
+
+### Favorite buttons (`button.<name>_<favorite>`)
+
+One momentary button per favorite configured in Options, with its logo as `entity_picture` (or `mdi:television-classic` when blank) and its normalized `channel` as an attribute. Pressing tunes via `SETCH` (formatting OTA subchannels as `SETCH 7 1` on the wire); if the box is in a menu or playing a recording (`CH_FAILED NO_LIVE`), the client automatically sends `TELEPORT LIVETV`, waits for `LIVETV_READY`, and retries the tune.
+
+### Channel sensor (`sensor.<name>_channel`)
+
+Reports the normalized current channel from `CH_STATUS` (e.g. `7.1` or `613`), or `unknown` if the box connected outside Live TV before any `CH_STATUS` arrived. When the channel matches a configured favorite, it exposes `channel_name` and that favorite's logo as `entity_picture`, alongside `reason` (`LOCAL`, `REMOTE`, or `RECORDING`).
+
+### Recording binary sensor (`binary_sensor.<name>_recording`)
+
+`on` when `CH_STATUS` reports `RECORDING` on the active tuner, `off` for `LOCAL` or `REMOTE`, and `unknown` before the first `CH_STATUS`.
+
+### Media player (`media_player.<name>`) - disabled by default
+
+Optional entity for Tile / Media Control cards and Assist. Enable it from the device page if you want it. It exposes play, pause, channel up/down (`next_track` / `previous_track`), `TELEPORT` screens as `source_list` (`Live TV`, `TiVo`, `Guide`, `My Shows`), matching favorite logos as artwork, and channel tuning via `media_player.play_media` (accepting either a channel number or a favorite's name):
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.living_room_tivo
+data:
+  media_content_type: channel
+  media_content_id: "7.1"
+```
+
+It intentionally exposes no volume or power features, and because port 31339 doesn't report play vs. pause state or playback position, it reports `playing` whenever a live channel is active and `idle` otherwise.
 
 ## Troubleshooting
 
+- **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, current coordinator state, and the last 50 raw protocol lines, with the host/IP, TSN, and unique ID redacted.
 - **Debug log:**
 
   ```yaml
@@ -63,19 +156,42 @@ Copy `custom_components/tivo` from the [latest release](https://github.com/eklun
       custom_components.tivo: debug
   ```
 
-- **Bugs:** use the [bug report form](https://github.com/eklundjon/ha-tivo/issues/new?template=bug_report.yml).
+- **Bugs:** use the [bug report form](https://github.com/eklundjon/ha-tivo/issues/new?template=bug_report.yml) and attach the diagnostics file.
+
+## Known limitations
+
+- **Single TCP client:** port 31339 accepts one controller at a time - a second connection gets an immediate EOF while the first stays open, and the Premiere needs ~100 ms after close before freeing the slot (the client retries transient busy-EOF briefly on start/reload). Another app holding port 31339 will block Home Assistant.
+- **No network volume or discrete power state:** TiVo passes volume to the TV or AVR over IR only, and `STANDBY` is an IR toggle rather than power state.
+- **No cloud EPG or playback-item metadata:** guide data and Zap2It/Schedules Direct lookups are intentionally out of scope. Port 31339 doesn't report which recording is playing back or whether Live TV is paused.
+- **Non-Live-TV silence:** connecting while the box is in TiVo Central, Standby, or recording playback succeeds silently with no `CH_STATUS` until Live TV is entered, so the channel and recording sensors stay `unknown` until then.
+- **On-screen modals:** prompts like the end-of-recording delete dialog can temporarily block port-31339 control until dismissed or timed out.
+
+## Related projects
+
+- [BookCatKid/ha-tivo](https://github.com/BookCatKid/ha-tivo): port-31339 config-flow integration with Zap2It cloud artwork; shares the `tivo` domain.
+- [groupwhere/homeassistant-tivo](https://github.com/groupwhere/homeassistant-tivo): archived YAML-era integration (HA 0.92 era); shares the `tivo` domain.
+- [wmcbrine/tivoremote](https://github.com/wmcbrine/tivoremote): standalone Python reference client for the port-31339 protocol.
 
 ## Contributing
 
 Bug reports, device reports, and pull requests are welcome. Open an issue before starting anything larger than a small fix.
 
-[docs/PLAN.md](docs/PLAN.md) covers the protocol details, architecture, and build plan.
+[docs/PLAN.md](docs/PLAN.md) covers the verified protocol details, architecture, and future ideas (such as optional local Mind RPC enrichment on port 1413). `scripts/probe_tivo.py` is a bench probe for checking mDNS records and port-31339 framing against a live box (passive by default; `--cmd` mutates on-screen state).
 
 ```bash
+# HA latest (Python 3.14)
 python3.14 -m venv .venv
-.venv/bin/python -m pip install -r requirements_test.txt
+.venv/bin/python -m pip install -r requirements_ha_latest.txt -r requirements_test.txt
 .venv/bin/ruff check .
 .venv/bin/pytest
+
+# HA 2025.4 minimum (Python 3.13)
+python3.13 -m venv .venv-min
+.venv-min/bin/python -m pip install pytest-homeassistant-custom-component==0.13.236 -r requirements_test.txt
+.venv-min/bin/pytest
+
+# Bundled card JS tests (Node 24+)
+node --test "tests/js/*.test.mjs"
 ```
 
 ## License
