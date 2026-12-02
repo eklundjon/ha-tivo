@@ -7,6 +7,7 @@ import {
   esc,
   favoriteLabel,
   formatChannelSummary,
+  formatPlaybackBadge,
   isOwnRemoteEntity,
   isTivoRemoteEntity,
 } from "../../custom_components/tivo/www/tivo-remote-card.js";
@@ -15,6 +16,14 @@ function makeHass() {
   return {
     entities: {
       "remote.living_room_hypnotoad": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "sensor.living_room_hypnotoad_active_recordings": {
+        device_id: "dev-tivo-1",
+        platform: "tivo",
+      },
+      "sensor.living_room_hypnotoad_disk_usage": {
         device_id: "dev-tivo-1",
         platform: "tivo",
       },
@@ -179,10 +188,67 @@ describe("favoriteLabel and formatChannelSummary", () => {
       { text: "Offline", logo: null, unavailable: true }
     );
   });
+
+  it("formats Mind WS live program, recording playback, and playback speed badges", () => {
+    const remote = { state: "on", attributes: {} };
+    assert.deepEqual(
+      formatChannelSummary(remote, {
+        state: "7.1",
+        attributes: {
+          channel_name: "Fox 7",
+          program_title: "Good Day Austin",
+          playback_type: "liveCache",
+          playback_speed: 100,
+          entity_picture: "/local/fox7.png",
+        },
+      }),
+      { text: "Good Day Austin · Ch 7.1 (Fox 7)", logo: "/local/fox7.png", unavailable: false }
+    );
+    assert.deepEqual(
+      formatChannelSummary(remote, {
+        state: "7.1",
+        attributes: {
+          program_title: "Community",
+          program_subtitle: "Pilot",
+          playback_type: "recording",
+          playback_speed: 0,
+        },
+      }),
+      { text: "Community · Pilot", logo: null, unavailable: false }
+    );
+    assert.deepEqual(
+      formatChannelSummary(remote, {
+        state: "7.1",
+        attributes: { playback_type: "loopset" },
+      }),
+      { text: "Menu / Idle", logo: null, unavailable: false }
+    );
+
+    assert.deepEqual(
+      formatPlaybackBadge({ attributes: { playback_type: "liveCache", playback_speed: 0 } }),
+      { label: "PAUSED", cls: "led-paused" }
+    );
+    assert.deepEqual(
+      formatPlaybackBadge({ attributes: { playback_type: "recording", playback_speed: 1800 } }),
+      { label: "FF 18x", cls: "led-trick" }
+    );
+    assert.deepEqual(
+      formatPlaybackBadge({ attributes: { playback_type: "recording", playback_speed: 20 } }),
+      { label: "SLOW", cls: "led-trick" }
+    );
+    assert.equal(
+      formatPlaybackBadge({ attributes: { playback_type: "liveCache", playback_speed: 100 } }),
+      null
+    );
+    assert.equal(
+      formatPlaybackBadge({ attributes: { playback_type: "idle", playback_speed: 0 } }),
+      null
+    );
+  });
 });
 
 describe("computeRenderSignature", () => {
-  it("ignores unrelated entity updates and changes on TiVo state updates", () => {
+  it("ignores unrelated entity updates and changes on TiVo state and Mind program updates", () => {
     const hass = makeHass();
     const cfg = { entity: "remote.living_room_hypnotoad" };
     const sig1 = computeRenderSignature(hass, cfg, "");
@@ -191,6 +257,14 @@ describe("computeRenderSignature", () => {
     assert.equal(computeRenderSignature(hass, cfg, ""), sig1);
 
     hass.states["sensor.living_room_hypnotoad_channel"].state = "9.1";
-    assert.notEqual(computeRenderSignature(hass, cfg, ""), sig1);
+    const sig2 = computeRenderSignature(hass, cfg, "");
+    assert.notEqual(sig2, sig1);
+
+    hass.states["sensor.living_room_hypnotoad_channel"].attributes.program_title = "News";
+    const sig3 = computeRenderSignature(hass, cfg, "");
+    assert.notEqual(sig3, sig2);
+
+    hass.states["sensor.living_room_hypnotoad_channel"].attributes.playback_speed = 0;
+    assert.notEqual(computeRenderSignature(hass, cfg, ""), sig3);
   });
 });

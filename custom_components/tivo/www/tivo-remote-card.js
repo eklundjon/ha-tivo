@@ -1,7 +1,7 @@
 // TiVo Remote Lovelace card (bundled with eklundjon/ha-tivo).
 // Skeuomorphic TiVo Premiere "peanut" remote layout (minus the tall number pad
 // and TV power/volume controls) with responsive side-by-side dashboard aspect
-// ratio, live channel status bar, and auto-populated favorite channel presets.
+// ratio, live channel/program status bar, and auto-populated favorite presets.
 
 export function esc(value) {
   return String(value ?? "")
@@ -55,16 +55,24 @@ export function discoverDeviceEntities(hass, remoteEntityId) {
   const deviceId = remoteEntry?.device_id;
 
   if (deviceId && entries) {
+    let fallbackSensorId = null;
     for (const [entityId, entry] of Object.entries(entries)) {
       if (entry.device_id !== deviceId || entry.platform !== "tivo") continue;
       if (entry.disabled_by) continue;
-      if (entityId.startsWith("sensor.") && !result.channelEntityId) {
-        result.channelEntityId = entityId;
+      if (entityId.startsWith("sensor.")) {
+        if (entityId.endsWith("_channel")) {
+          result.channelEntityId = entityId;
+        } else if (!fallbackSensorId) {
+          fallbackSensorId = entityId;
+        }
       } else if (entityId.startsWith("binary_sensor.") && !result.recordingEntityId) {
         result.recordingEntityId = entityId;
       } else if (entityId.startsWith("button.") && states[entityId]) {
         result.favoriteButtonIds.push(entityId);
       }
+    }
+    if (!result.channelEntityId && fallbackSensorId) {
+      result.channelEntityId = fallbackSensorId;
     }
   } else {
     const prefix = remoteEntityId.replace(/^remote\./, "");
@@ -106,11 +114,47 @@ export function favoriteLabel(buttonState, deviceName) {
   return full || String(buttonState?.attributes?.channel ?? "");
 }
 
+export function formatPlaybackBadge(channelState) {
+  const attrs = channelState?.attributes;
+  if (!attrs) return null;
+  const playbackType = attrs.playback_type;
+  if (playbackType !== "liveCache" && playbackType !== "recording") return null;
+  const speed = attrs.playback_speed;
+  if (typeof speed !== "number") return null;
+  if (speed === 0) return { label: "PAUSED", cls: "led-paused" };
+  if (speed === 20) return { label: "SLOW", cls: "led-trick" };
+  if (speed > 100) {
+    const mult = Math.round(speed / 100);
+    return { label: `FF ${mult}x`, cls: "led-trick" };
+  }
+  if (speed < 0) return { label: "REW", cls: "led-trick" };
+  return null;
+}
+
 export function formatChannelSummary(remoteState, channelState) {
   const unavailable = !remoteState || remoteState.state === "unavailable";
   if (unavailable) {
     return { text: "Offline", logo: null, unavailable: true };
   }
+
+  const attrs = channelState?.attributes ?? {};
+  const playbackType = attrs.playback_type;
+  const programTitle = attrs.program_title;
+  const programSubtitle = attrs.program_subtitle;
+  const callSign = attrs.call_sign;
+  const logo = attrs.entity_picture ?? null;
+
+  if (playbackType === "recording" && programTitle) {
+    const text = programSubtitle
+      ? `${programTitle} · ${programSubtitle}`
+      : `My Shows · ${programTitle}`;
+    return { text, logo, unavailable: false };
+  }
+
+  if (playbackType === "idle" || playbackType === "loopset") {
+    return { text: "Menu / Idle", logo: null, unavailable: false };
+  }
+
   if (
     !channelState ||
     channelState.state === "unknown" ||
@@ -118,9 +162,17 @@ export function formatChannelSummary(remoteState, channelState) {
   ) {
     return { text: "Menu / Idle", logo: null, unavailable: false };
   }
+
   const ch = channelState.state;
-  const chName = channelState.attributes?.channel_name;
-  const logo = channelState.attributes?.entity_picture ?? null;
+  const chName = attrs.channel_name;
+  if (programTitle) {
+    const chLabel = chName || callSign;
+    const text = chLabel
+      ? `${programTitle} · Ch ${ch} (${chLabel})`
+      : `${programTitle} · Ch ${ch}`;
+    return { text, logo, unavailable: false };
+  }
+
   const text = chName ? `Ch ${ch} · ${chName}` : `Ch ${ch}`;
   return { text, logo, unavailable: false };
 }
@@ -144,7 +196,12 @@ export function computeRenderSignature(hass, config, errorMessage) {
       ch.state ?? "",
       ch.attributes?.channel_name ?? "",
       ch.attributes?.entity_picture ?? "",
-      ch.attributes?.reason ?? ""
+      ch.attributes?.reason ?? "",
+      ch.attributes?.program_title ?? "",
+      ch.attributes?.program_subtitle ?? "",
+      ch.attributes?.call_sign ?? "",
+      ch.attributes?.playback_type ?? "",
+      String(ch.attributes?.playback_speed ?? "")
     );
   }
   const rec = siblings.recordingEntityId ? states[siblings.recordingEntityId] : null;
@@ -175,7 +232,7 @@ const ICONS = {
     <path fill="#00A9E0" d="M1054.337,1204.638c8.288-1.939,23.436-1.394,36.353,3.416c14.968,5.579,30.973,15.755,34.644,20.982 c5.13,7.25,8.125,11.097,6.848,21.787c-0.815,6.727-12.417,8.986-13.681,11.134c-1.278,2.106-4.727,10.278-7.704,20.093 c-1.639,5.468-6.463,28.806-16.718,35.228c-10.264,6.402-17.074,4.953-29.458,3.671c-11.546-1.134-24.385-4.708-33.366-14.125 c-7.588-7.959-19.223-31.209-17.088-51.728c2.106-20.528,10.25-33.792,19.241-40.213 C1042.36,1208.503,1047.078,1206.354,1054.337,1204.638L1054.337,1204.638z M1065.018,1241.842 c-7.666,3.421-12.389,12.865-13.227,19.685c-1.074,8.449,0.412,11.551,2.561,16.25c2.144,4.709,7.277,8.139,12.407,7.26 c3.796-0.606,11.111-3.838,15.398-8.153c4.703-4.647,4.287-13.657,2.134-17.495c-2.134-3.856-0.847-8.973,0-13.273 c0.871-4.277-2.99-5.977-6.847-6.402C1073.568,1239.295,1072.731,1238.415,1065.018,1241.842L1065.018,1241.842z"/>
     <path fill="#FFFFFF" d="M749.845,1402.657c1.718-2.99,8.551-11.102,18.389-6.848c9.843,4.278,33.361,18.811,46.194,23.51 c12.824,4.723,39.788,18.819,83.39,15.402c43.63-3.43,61.172-9.828,81.695-19.227c20.532-9.426,44.472-27.385,47.473-29.523 c2.99-2.135,10.389-10.926,16.264-2.99c5.056,6.819-7.703,18.861-13.708,24.792c-5.968,5.99-35.056,34.218-71.398,46.213 c-32.478,10.648-52.145,13.689-76.552,12.778c-26.912-0.918-71.084-12.075-103.922-28.19 c-22.662-11.093-28.269-14.731-30.366-21.38C745.488,1411.352,748.146,1405.652,749.845,1402.657z"/>
   </svg>`,
-  peanutBgVertical: `<svg class="peanut-bg peanut-bg-v" viewBox="0 0 360 580" preserveAspectRatio="none" aria-hidden="true">
+  peanutBgVertical: `<svg class="peanut-bg peanut-bg-v" viewBox="0 0 360 590" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="tivo-shell-v" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#353942"/>
@@ -188,9 +245,9 @@ const ICONS = {
         <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
       </linearGradient>
     </defs>
-    <path d="M180 4 C292 4,352 46,352 132 L352 214 C352 268,324 292,324 324 C324 356,346 382,346 432 L346 462 C346 538,286 576,180 576 C74 576,14 538,14 462 L14 432 C14 382,36 356,36 324 C36 292,8 268,8 214 L8 132 C8 46,68 4,180 4 Z" fill="url(#tivo-shell-v)" stroke="url(#tivo-rim-v)" stroke-width="2.5"/>
+    <path d="M180 4 C304 4,352 42,352 128 L352 220 C352 274,324 298,324 330 C324 362,346 388,346 438 L346 472 C346 548,286 586,180 586 C74 586,14 548,14 472 L14 438 C14 388,36 362,36 330 C36 298,8 274,8 220 L8 128 C8 42,56 4,180 4 Z" fill="url(#tivo-shell-v)" stroke="url(#tivo-rim-v)" stroke-width="2.5"/>
   </svg>`,
-  peanutBgHorizontal: `<svg class="peanut-bg peanut-bg-h" viewBox="0 0 600 340" preserveAspectRatio="none" aria-hidden="true">
+  peanutBgHorizontal: `<svg class="peanut-bg peanut-bg-h" viewBox="0 0 600 350" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <linearGradient id="tivo-shell-h" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#353942"/>
@@ -203,7 +260,7 @@ const ICONS = {
         <stop offset="100%" stop-color="rgba(0,0,0,0.45)"/>
       </linearGradient>
     </defs>
-    <path d="M140 6 L210 6 C272 6,294 18,328 18 C362 18,384 6,446 6 L460 6 C548 6,594 64,594 170 C594 276,548 334,460 334 L446 334 C384 334,362 316,328 316 C294 316,272 334,210 334 L140 334 C52 334,6 276,6 170 C6 64,52 6,140 6 Z" fill="url(#tivo-shell-h)" stroke="url(#tivo-rim-h)" stroke-width="2.5"/>
+    <path d="M140 6 L210 6 C272 6,294 18,328 18 C362 18,384 6,446 6 L460 6 C548 6,594 66,594 175 C594 284,548 344,460 344 L446 344 C384 344,362 326,328 326 C294 326,272 344,210 344 L140 344 C52 344,6 284,6 175 C6 66,52 6,140 6 Z" fill="url(#tivo-shell-h)" stroke="url(#tivo-rim-h)" stroke-width="2.5"/>
   </svg>`,
   triUp: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 7l-6.5 9h13z"/></svg>`,
   triDown: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 17l6.5-9h-13z"/></svg>`,
@@ -333,6 +390,16 @@ const STYLES = `
     background: #ff3b30;
     box-shadow: 0 0 7px #ff3b30;
   }
+  .led-paused {
+    background: rgba(206, 179, 82, 0.2);
+    color: #d8c064;
+    border: 1px solid rgba(206, 179, 82, 0.5);
+  }
+  .led-trick {
+    background: rgba(79, 195, 247, 0.16);
+    color: #64b5f6;
+    border: 1px solid rgba(79, 195, 247, 0.45);
+  }
   .led-offline {
     background: rgba(127, 127, 127, 0.14);
     color: var(--secondary-text-color);
@@ -345,7 +412,7 @@ const STYLES = `
     width: 100%;
     max-width: 368px;
     margin: 0 auto;
-    padding: 24px 22px 32px;
+    padding: 26px 22px 32px;
     box-sizing: border-box;
     filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.35));
     color: #f1f3f5;
@@ -407,29 +474,48 @@ const STYLES = `
     flex-shrink: 0;
   }
 
-  /* Arched crown: Live TV (tucked low-left) | TiVo Bubble (high center) | Guide (tucked low-right) */
+  /* Contoured arched crown: Live TV / Info (left) | TiVo Bubble (apex) | Guide / My Shows (right) */
   .crown {
     display: grid;
-    grid-template-columns: 76px auto 76px;
-    align-items: end;
+    grid-template-columns: 78px auto 78px;
+    align-items: start;
     justify-content: center;
-    gap: 10px;
-    padding: 0 8px;
+    gap: 8px;
+    padding: 0 12px;
   }
-  button.pill-btn {
-    border-radius: 999px;
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 0.7rem;
+  .crown-col {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 18px;
+  }
+  button.crown-btn {
+    min-height: 29px;
+    padding: 4px 6px;
+    font-size: 0.62rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.03em;
     text-transform: uppercase;
-    margin-bottom: 4px;
+    white-space: nowrap;
+  }
+  button.crown-tl {
+    border-radius: 20px 11px 11px 13px;
+    margin-left: 8px;
+  }
+  button.crown-bl {
+    border-radius: 13px 11px 11px 18px;
+  }
+  button.crown-tr {
+    border-radius: 11px 20px 13px 11px;
+    margin-right: 8px;
+  }
+  button.crown-br {
+    border-radius: 11px 13px 18px 11px;
   }
   button.tivo-bubble {
-    width: 114px;
+    width: 112px;
     height: 70px;
-    border-radius: 30px 30px 26px 26px / 24px 24px 30px 30px;
+    border-radius: 50% / 44%;
     padding: 5px 9px;
     background: radial-gradient(ellipse at 50% 20%, #3a3e47 0%, #121418 54%, #040506 100%);
     border: 2.5px solid #9aa2ae;
@@ -439,8 +525,8 @@ const STYLES = `
       inset 0 -4px 7px rgba(0, 0, 0, 0.85);
   }
   button.tivo-bubble svg.tivo-wordmark {
-    width: 92px;
-    height: 58px;
+    width: 90px;
+    height: 56px;
   }
 
   /* Main two-cluster body */
@@ -458,7 +544,7 @@ const STYLES = `
     gap: 14px;
   }
 
-  /* Navigation cluster: Clear/Last | Wide Circular D-Pad | Blue CH Rocker */
+  /* Navigation cluster: Clear/Last | Sculpted Circular D-Pad | Blue CH Rocker */
   .nav-row {
     display: grid;
     grid-template-columns: 52px 182px 52px;
@@ -469,119 +555,166 @@ const STYLES = `
   .side-stack {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
     align-items: stretch;
   }
   button.oval-sm {
-    border-radius: 999px;
-    min-height: 30px;
+    min-height: 36px;
     padding: 4px 5px;
-    font-size: 0.65rem;
+    font-size: 0.64rem;
     font-weight: 700;
     letter-spacing: 0.03em;
     text-transform: uppercase;
   }
+  button.side-top {
+    border-radius: 18px 14px 12px 16px;
+  }
+  button.side-bot {
+    border-radius: 16px 12px 14px 18px;
+  }
 
-  /* Classic TiVo blue Channel rocker */
+  /* Classic TiVo blue Channel seesaw rocker */
   .ch-rocker {
     display: flex;
     flex-direction: column;
     border-radius: 26px;
     padding: 3px;
     background: #101216;
-    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
-    gap: 2px;
+    box-shadow:
+      inset 0 2px 6px rgba(0, 0, 0, 0.88),
+      0 1px 0 rgba(255, 255, 255, 0.08);
+    gap: 1px;
   }
   .ch-rocker button.hw {
     border: 1px solid rgba(8, 28, 54, 0.85);
-    background: linear-gradient(180deg, #3c78b8 0%, #245388 58%, #1a3f6b 100%);
-    min-height: 38px;
+    background: linear-gradient(180deg, #3f7ec0 0%, #25568d 56%, #1a3f6b 100%);
+    min-height: 44px;
     padding: 4px;
     color: #eef6ff;
     box-shadow:
       0 2px 4px rgba(0, 0, 0, 0.5),
-      inset 0 1px 1px rgba(255, 255, 255, 0.34);
+      inset 0 1px 1px rgba(255, 255, 255, 0.36);
   }
   .ch-rocker .ch-up {
-    border-radius: 22px 22px 6px 6px;
+    border-radius: 23px 23px 5px 5px;
   }
   .ch-rocker .ch-down {
-    border-radius: 6px 6px 22px 22px;
+    border-radius: 5px 5px 23px 23px;
   }
   .ch-rocker-mid {
-    font-size: 0.62rem;
+    font-size: 0.6rem;
     font-weight: 800;
-    letter-spacing: 0.08em;
-    color: #9ec5f0;
+    letter-spacing: 0.09em;
+    color: #a6cbf4;
     text-align: center;
-    line-height: 1.3;
+    line-height: 1.35;
+    background: linear-gradient(180deg, #1a3a61 0%, #152e4d 100%);
+    padding: 1px 0;
   }
 
-  /* Wider sculpted circular D-pad ring + brushed-silver SELECT dome */
+  /* Factory-style continuous circular D-pad ring + brushed-silver SELECT dome */
   .ring-well {
     position: relative;
     width: 182px;
     height: 182px;
     border-radius: 50%;
-    background: radial-gradient(circle at 50% 35%, #23262c 0%, #101216 100%);
+    background: #0d0f13;
     box-shadow:
-      inset 0 3px 8px rgba(0, 0, 0, 0.85),
-      0 1px 0 rgba(255, 255, 255, 0.1);
-    padding: 7px;
+      inset 0 3px 9px rgba(0, 0, 0, 0.9),
+      0 1px 0 rgba(255, 255, 255, 0.12);
+    padding: 6px;
     box-sizing: border-box;
-    display: grid;
-    grid-template-columns: 1fr 62px 1fr;
-    grid-template-rows: 1fr 62px 1fr;
-    gap: 5px;
   }
-  .ring-well button.ring-btn {
-    border-radius: 12px;
+  .ring-petals {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    overflow: hidden;
+    background: #0d0f13;
+  }
+  .ring-petals button.petal {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 50%;
     padding: 0;
+    background: radial-gradient(circle at 50% 42%, #3f444e 0%, #282b33 62%, #1b1d23 100%);
+    box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.2), inset 0 -3px 6px rgba(0, 0, 0, 0.65);
   }
-  .ring-well button.ring-btn svg {
-    width: 22px;
-    height: 22px;
+  .ring-petals button.petal:active {
+    transform: none;
+    filter: brightness(0.86);
   }
-  .ring-up {
-    grid-column: 2;
-    grid-row: 1;
-    border-radius: 32px 32px 10px 10px !important;
+  .ring-petals button.petal svg {
+    width: 21px;
+    height: 21px;
+    position: absolute;
   }
-  .ring-down {
-    grid-column: 2;
-    grid-row: 3;
-    border-radius: 10px 10px 32px 32px !important;
+  .petal-n {
+    clip-path: polygon(50% 48%, 2% 0%, 98% 0%);
   }
-  .ring-left {
-    grid-column: 1;
-    grid-row: 2;
-    border-radius: 32px 10px 10px 32px !important;
+  .petal-n svg {
+    top: 13px;
+    left: 50%;
+    transform: translateX(-50%);
   }
-  .ring-right {
-    grid-column: 3;
-    grid-row: 2;
-    border-radius: 10px 32px 32px 10px !important;
+  .petal-s {
+    clip-path: polygon(50% 52%, 98% 100%, 2% 100%);
+  }
+  .petal-s svg {
+    bottom: 13px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .petal-w {
+    clip-path: polygon(48% 50%, 0% 98%, 0% 2%);
+  }
+  .petal-w svg {
+    left: 13px;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .petal-e {
+    clip-path: polygon(52% 50%, 100% 2%, 100% 98%);
+  }
+  .petal-e svg {
+    right: 13px;
+    top: 50%;
+    transform: translateY(-50%);
   }
   .ring-well button.select-dome {
-    grid-column: 2;
-    grid-row: 2;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 66px;
+    height: 66px;
+    z-index: 2;
     border-radius: 50%;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     font-weight: 800;
     letter-spacing: 0.04em;
-    color: #1a1d22;
+    color: #f3f6fa;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
     text-transform: uppercase;
-    border: 1px solid #454b54;
-    background: radial-gradient(circle at 38% 30%, #f4f6f9 0%, #c4cbd4 55%, #8b939e 100%);
+    border: 3px solid #101216;
+    background: radial-gradient(circle at 38% 30%, #98a0ac 0%, #6d7480 56%, #4b515b 100%);
     box-shadow:
-      0 3px 6px rgba(0, 0, 0, 0.65),
-      inset 0 1px 2px rgba(255, 255, 255, 0.85);
+      0 3px 6px rgba(0, 0, 0, 0.7),
+      inset 0 1px 2px rgba(255, 255, 255, 0.45),
+      inset 0 -2px 4px rgba(0, 0, 0, 0.45);
+  }
+  .ring-well button.select-dome:active {
+    transform: translate(-50%, -48%) scale(0.96);
   }
 
-  /* Compact rating + record bar sitting inside the pinched peanut waist */
+  /* Contoured factory Thumbs paddles + smaller recessed red REC dot in the waist */
   .thumbs-row {
     display: grid;
-    grid-template-columns: 58px 34px 58px;
+    grid-template-columns: 62px 34px 62px;
     align-items: center;
     justify-content: center;
     gap: 16px;
@@ -590,15 +723,15 @@ const STYLES = `
   button.thumb-down,
   button.thumb-up {
     min-height: 46px;
-    border-radius: 23px;
     color: #ffffff;
   }
   button.thumb-down svg,
   button.thumb-up svg {
-    width: 24px;
-    height: 24px;
+    width: 23px;
+    height: 23px;
   }
   button.thumb-down {
+    border-radius: 26px 18px 18px 26px / 23px 20px 20px 23px;
     border-color: #5a1210;
     background: linear-gradient(180deg, #e54840 0%, #b8231c 60%, #8c1712 100%);
     box-shadow:
@@ -606,6 +739,7 @@ const STYLES = `
       inset 0 1px 1px rgba(255, 255, 255, 0.35);
   }
   button.thumb-up {
+    border-radius: 18px 26px 26px 18px / 20px 23px 23px 20px;
     border-color: #124a1e;
     background: linear-gradient(180deg, #43b856 0%, #268937 60%, #1a6627 100%);
     box-shadow:
@@ -628,66 +762,75 @@ const STYLES = `
     color: #fff;
   }
 
-  /* Signature TiVo Pause Circle + Replay / Advance */
+  /* TiVo Premiere trick-play: circular muted-yellow Pause inside a 4-button squircle footprint */
   .trickplay-wrap {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
   }
-  .pause-ring {
-    width: 174px;
-    height: 174px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 50% 35%, #23262c 0%, #101216 100%);
+  .pause-squircle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 11px;
+    border-radius: 42px;
+    background: radial-gradient(circle at 50% 42%, #1d2026 0%, #101216 100%);
     box-shadow:
-      inset 0 3px 8px rgba(0, 0, 0, 0.85),
+      inset 0 3px 8px rgba(0, 0, 0, 0.86),
       0 1px 0 rgba(255, 255, 255, 0.1);
-    padding: 7px;
-    box-sizing: border-box;
-    display: grid;
-    grid-template-columns: 1fr 58px 1fr;
-    grid-template-rows: 1fr 58px 1fr;
-    gap: 5px;
   }
-  .pause-ring button.tp-play {
-    grid-column: 2;
-    grid-row: 1;
-    border-radius: 30px 30px 10px 10px;
-    color: #5ce674;
+  .tp-mid {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
   }
-  .pause-ring button.tp-rew {
-    grid-column: 1;
-    grid-row: 2;
-    border-radius: 30px 10px 10px 30px;
-    color: #ffca3a;
+  .pause-squircle button.tp-play {
+    width: 108px;
+    height: 40px;
+    border-radius: 24px 24px 10px 10px / 22px 22px 8px 8px;
+    color: #5ee074;
   }
-  .pause-ring button.tp-ffwd {
-    grid-column: 3;
-    grid-row: 2;
-    border-radius: 10px 30px 30px 10px;
-    color: #ffca3a;
-  }
-  .pause-ring button.tp-slow {
-    grid-column: 2;
-    grid-row: 3;
-    border-radius: 10px 10px 30px 30px;
+  .pause-squircle button.tp-slow {
+    width: 108px;
+    height: 40px;
+    border-radius: 10px 10px 24px 24px / 8px 8px 22px 22px;
     color: #d6dde6;
   }
-  /* Concave center Pause button (hallmark of the TiVo peanut remote) */
-  .pause-ring button.tp-pause {
-    grid-column: 2;
-    grid-row: 2;
+  .pause-squircle button.tp-rew {
+    width: 48px;
+    height: 68px;
+    border-radius: 26px 10px 10px 26px / 28px 10px 10px 28px;
+    color: #e2cb74;
+  }
+  .pause-squircle button.tp-ffwd {
+    width: 48px;
+    height: 68px;
+    border-radius: 10px 26px 26px 10px / 10px 28px 28px 10px;
+    color: #e2cb74;
+  }
+  /* Concave muted-yellow center Pause button with dark bars (factory TiVo Premiere style) */
+  .pause-squircle button.tp-pause {
+    width: 64px;
+    height: 64px;
     border-radius: 50%;
-    color: #ffffff;
-    border: 2px solid #d4a72c;
-    background: radial-gradient(circle at 50% 65%, #3c4048 0%, #202329 58%, #121418 100%);
+    color: #1c1a12;
+    border: 2px solid #726122;
+    background: radial-gradient(circle at 50% 64%, #dec975 0%, #c5ad4e 56%, #9d8630 100%);
     box-shadow:
-      0 2px 5px rgba(0, 0, 0, 0.65),
-      inset 0 3px 6px rgba(0, 0, 0, 0.72),
-      inset 0 -1px 2px rgba(255, 255, 255, 0.18);
+      0 3px 6px rgba(0, 0, 0, 0.65),
+      inset 0 3px 6px rgba(84, 68, 16, 0.52),
+      inset 0 -2px 3px rgba(255, 245, 200, 0.35);
+  }
+  .pause-squircle button.tp-pause svg {
+    width: 24px;
+    height: 24px;
   }
 
+  /* Contoured Replay / Advance buttons curving along the peanut base */
   .skip-row {
     display: grid;
     grid-template-columns: 94px 94px;
@@ -695,13 +838,18 @@ const STYLES = `
     justify-content: center;
   }
   button.skip-btn {
-    border-radius: 999px;
-    min-height: 34px;
+    min-height: 35px;
     padding: 4px 10px;
     gap: 5px;
     font-size: 0.7rem;
     font-weight: 700;
     letter-spacing: 0.03em;
+  }
+  button.skip-left {
+    border-radius: 16px 18px 14px 24px;
+  }
+  button.skip-right {
+    border-radius: 18px 16px 24px 14px;
   }
   button.skip-btn svg {
     width: 16px;
@@ -775,7 +923,10 @@ const STYLES = `
   @container (min-width: 510px) {
     .peanut-shell {
       max-width: 630px;
-      padding: 20px 38px 26px;
+      padding: 26px 38px 26px;
+    }
+    .crown-col {
+      margin-top: 2px;
     }
     .peanut-bg-v {
       display: none;
@@ -794,16 +945,21 @@ const STYLES = `
   @container (max-width: 345px) {
     .layout { padding: 10px; gap: 10px; }
     .peanut-shell { padding: 18px 12px 24px; }
-    .crown { grid-template-columns: 64px auto 64px; gap: 6px; padding: 0; }
+    .crown { grid-template-columns: 70px auto 70px; gap: 6px; padding: 0; }
+    button.crown-btn { font-size: 0.58rem; padding: 3px 5px; }
     .nav-row { grid-template-columns: 44px 156px 44px; gap: 6px; }
-    .ring-well { width: 156px; height: 156px; grid-template-columns: 1fr 54px 1fr; grid-template-rows: 1fr 54px 1fr; }
-    .pause-ring { width: 154px; height: 154px; grid-template-columns: 1fr 52px 1fr; grid-template-rows: 1fr 52px 1fr; }
-    .thumbs-row { grid-template-columns: 52px 30px 52px; gap: 12px; }
+    .ring-well { width: 156px; height: 156px; }
+    .ring-well button.select-dome { width: 56px; height: 56px; font-size: 0.62rem; }
+    .pause-squircle { padding: 8px 9px; border-radius: 36px; gap: 5px; }
+    .pause-squircle button.tp-play, .pause-squircle button.tp-slow { width: 92px; height: 35px; }
+    .pause-squircle button.tp-rew, .pause-squircle button.tp-ffwd { width: 42px; height: 58px; }
+    .pause-squircle button.tp-pause { width: 56px; height: 56px; }
+    .thumbs-row { grid-template-columns: 54px 30px 54px; gap: 12px; }
     button.thumb-down, button.thumb-up { min-height: 40px; }
     button.rec-dot { width: 28px; height: 28px; font-size: 0.48rem; }
     .skip-row { grid-template-columns: 82px 82px; gap: 10px; }
-    button.tivo-bubble { width: 100px; height: 62px; }
-    button.tivo-bubble svg.tivo-wordmark { width: 82px; height: 50px; }
+    button.tivo-bubble { width: 98px; height: 62px; }
+    button.tivo-bubble svg.tivo-wordmark { width: 80px; height: 50px; }
   }
 `;
 
@@ -1023,6 +1179,7 @@ if (typeof HTMLElement !== "undefined") {
       const deviceName = remoteState.attributes?.friendly_name ?? "TiVo";
       const title = this._config.title || deviceName;
       const summary = formatChannelSummary(remoteState, channelState);
+      const playbackBadge = summary.unavailable ? null : formatPlaybackBadge(channelState);
       const isRecording = recordingState?.state === "on";
       const showFavorites =
         this._config.show_favorites !== false && siblings.favoriteButtonIds.length > 0;
@@ -1046,6 +1203,7 @@ if (typeof HTMLElement !== "undefined") {
                 </div>
               </div>
               <div class="status-badges">
+                ${playbackBadge ? `<span class="led-pill ${esc(playbackBadge.cls)}">${esc(playbackBadge.label)}</span>` : ""}
                 ${isRecording ? `<span class="led-pill led-rec" title="Tuner recording">REC</span>` : ""}
                 ${summary.unavailable ? `<span class="led-pill led-offline">OFFLINE</span>` : ""}
               </div>
@@ -1092,28 +1250,35 @@ if (typeof HTMLElement !== "undefined") {
               ${ICONS.peanutBgHorizontal}
               <div class="remote-deck">
                 <div class="crown" role="group" aria-label="TiVo screens">
-                  <button type="button" class="hw pill-btn" data-cmd="TELEPORT LIVETV" aria-label="Live TV">Live TV</button>
+                  <div class="crown-col">
+                    <button type="button" class="hw crown-btn crown-tl" data-cmd="TELEPORT LIVETV" aria-label="Live TV">Live TV</button>
+                    <button type="button" class="hw crown-btn crown-bl" data-cmd="INFO" aria-label="Info" title="Info">Info</button>
+                  </div>
                   <button type="button" class="hw tivo-bubble" data-cmd="TELEPORT TIVO" aria-label="TiVo Central" title="TiVo Central">
                     ${ICONS.tivoWordmark}
                   </button>
-                  <button type="button" class="hw pill-btn" data-cmd="TELEPORT GUIDE" aria-label="Guide">Guide</button>
+                  <div class="crown-col">
+                    <button type="button" class="hw crown-btn crown-tr" data-cmd="TELEPORT GUIDE" aria-label="Guide">Guide</button>
+                    <button type="button" class="hw crown-btn crown-br" data-cmd="TELEPORT NOWPLAYING" aria-label="My Shows" title="My Shows">My Shows</button>
+                  </div>
                 </div>
 
                 <div class="clusters">
                   <div class="cluster cluster-nav">
                     <div class="nav-row">
                       <div class="side-stack">
-                        <button type="button" class="hw oval-sm" data-cmd="INFO" aria-label="Info" title="Info">Info</button>
-                        <button type="button" class="hw oval-sm" data-cmd="CLEAR" aria-label="Clear" title="Clear / Dismiss">Clear</button>
-                        <button type="button" class="hw oval-sm" data-cmd="ENTER" aria-label="Last channel" title="Enter / Last channel">Last</button>
+                        <button type="button" class="hw oval-sm side-top" data-cmd="CLEAR" aria-label="Clear" title="Clear / Dismiss">Clear</button>
+                        <button type="button" class="hw oval-sm side-bot" data-cmd="ENTER" aria-label="Last channel" title="Enter / Last channel">Last</button>
                       </div>
 
                       <div class="ring-well" role="group" aria-label="Navigation">
-                        <button type="button" class="hw ring-btn ring-up" data-cmd="UP" aria-label="Up">${ICONS.triUp}</button>
-                        <button type="button" class="hw ring-btn ring-left" data-cmd="LEFT" aria-label="Left">${ICONS.triLeft}</button>
+                        <div class="ring-petals">
+                          <button type="button" class="hw petal petal-n" data-cmd="UP" aria-label="Up">${ICONS.triUp}</button>
+                          <button type="button" class="hw petal petal-w" data-cmd="LEFT" aria-label="Left">${ICONS.triLeft}</button>
+                          <button type="button" class="hw petal petal-e" data-cmd="RIGHT" aria-label="Right">${ICONS.triRight}</button>
+                          <button type="button" class="hw petal petal-s" data-cmd="DOWN" aria-label="Down">${ICONS.triDown}</button>
+                        </div>
                         <button type="button" class="hw select-dome" data-cmd="SELECT" aria-label="Select">Select</button>
-                        <button type="button" class="hw ring-btn ring-right" data-cmd="RIGHT" aria-label="Right">${ICONS.triRight}</button>
-                        <button type="button" class="hw ring-btn ring-down" data-cmd="DOWN" aria-label="Down">${ICONS.triDown}</button>
                       </div>
 
                       <div class="ch-rocker" role="group" aria-label="Channel">
@@ -1132,17 +1297,19 @@ if (typeof HTMLElement !== "undefined") {
 
                   <div class="cluster cluster-trickplay">
                     <div class="trickplay-wrap">
-                      <div class="pause-ring" role="group" aria-label="Trick-play transport">
+                      <div class="pause-squircle" role="group" aria-label="Trick-play transport">
                         <button type="button" class="hw tp-play" data-cmd="PLAY" aria-label="Play" title="Play">${ICONS.play}</button>
-                        <button type="button" class="hw tp-rew" data-cmd="REVERSE" aria-label="Rewind" title="Rewind">${ICONS.rewind}</button>
-                        <button type="button" class="hw tp-pause" data-cmd="PAUSE" aria-label="Pause" title="Pause">${ICONS.pause}</button>
-                        <button type="button" class="hw tp-ffwd" data-cmd="FORWARD" aria-label="Fast forward" title="Fast forward">${ICONS.forward}</button>
+                        <div class="tp-mid">
+                          <button type="button" class="hw tp-rew" data-cmd="REVERSE" aria-label="Rewind" title="Rewind">${ICONS.rewind}</button>
+                          <button type="button" class="hw tp-pause" data-cmd="PAUSE" aria-label="Pause" title="Pause">${ICONS.pause}</button>
+                          <button type="button" class="hw tp-ffwd" data-cmd="FORWARD" aria-label="Fast forward" title="Fast forward">${ICONS.forward}</button>
+                        </div>
                         <button type="button" class="hw tp-slow" data-cmd="SLOW" aria-label="Slow motion" title="Slow motion">${ICONS.slow}</button>
                       </div>
 
                       <div class="skip-row" role="group" aria-label="Replay and advance">
-                        <button type="button" class="hw skip-btn" data-cmd="REPLAY" aria-label="Instant replay 8 seconds" title="Replay 8s">${ICONS.replay}<span>Replay</span></button>
-                        <button type="button" class="hw skip-btn" data-cmd="ADVANCE" aria-label="Advance 30 seconds" title="Advance 30s"><span>Advance</span>${ICONS.advance}</button>
+                        <button type="button" class="hw skip-btn skip-left" data-cmd="REPLAY" aria-label="Instant replay 8 seconds" title="Replay 8s">${ICONS.replay}<span>Replay</span></button>
+                        <button type="button" class="hw skip-btn skip-right" data-cmd="ADVANCE" aria-label="Advance 30 seconds" title="Advance 30s"><span>Advance</span>${ICONS.advance}</button>
                       </div>
                     </div>
                   </div>

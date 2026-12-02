@@ -7,12 +7,13 @@
 [![Release](https://img.shields.io/github/v/release/eklundjon/ha-tivo)](https://github.com/eklundjon/ha-tivo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remote Control protocol (port 31339). It keeps a persistent connection so channel and recording updates push straight from the box with no polling and no cloud EPG dependency. It ships with a peanut-style TiVo Remote dashboard card, a `remote` entity, manual favorite-channel buttons (with optional logos), channel and recording sensors, and an optional `media_player` entity.
+Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remote Control protocol (port 31339), with optional Mind WebSocket enrichment (port 1502, MAK only, no client certificate). It keeps persistent push connections so channel, program, playback, and recording updates arrive directly from the box with no polling and no cloud EPG dependency. It ships with a peanut-style TiVo Remote dashboard card, a `remote` entity, a `media_player` entity (with live guide metadata, seeking, and My Shows / Live TV browsing when a MAK is provided), favorite-channel buttons, and DVR sensors.
 
 **You need:**
 
 - Home Assistant **2025.4** or later.
 - A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
+- *(Optional)* Your 10-digit **Media Access Key (MAK)** (*TiVo button → Settings & Messages → Account & System Information → Media Access Key*) to enable port-1502 Mind WebSocket enrichment: live program titles, real play/pause state and seeking, My Shows / Live TV media browsing, disk-usage and recording sensors, and one-click OTA channel import for favorites. No `.p12` client certificate is required.
 - A static IP or DHCP reservation is useful if you configure the box manually; Zeroconf-discovered entries follow IP changes automatically by TSN.
 
 > **Already using another custom `tivo` integration (such as `BookCatKid/ha-tivo` or `groupwhere/homeassistant-tivo`)?** They install into the same `custom_components/tivo` domain, so only one can be installed at a time. Remove the existing integration and its config entry before installing this one.
@@ -23,7 +24,7 @@ Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remo
 
 | Model | Firmware | Tested by | Tuner / setup |
 |---|---|---|---|
-| TiVo Series 4 (Premiere) | `20.7.4d.RC15-746-2-746` | @eklundjon (December 2026) | OTA (antenna), port 31339 + Zeroconf |
+| TiVo Series 4 (Premiere) | `20.7.4d.RC15-746-2-746` | @eklundjon (December 2026) | OTA (antenna), port 31339 + port 1502 Mind WS + Zeroconf |
 
 **Expected to work, not yet tested:**
 
@@ -49,15 +50,15 @@ Copy `custom_components/tivo` from the [latest release](https://github.com/eklun
 
 ## Configuration
 
-TiVo DVRs with Network Remote Control enabled broadcast `_tivo-remote._tcp.local.` over mDNS and appear automatically under **Settings → Devices & services**. Click **Configure**, confirm or edit the box name, and Home Assistant validates port 31339 and adds the device (capturing model, firmware version, and TSN).
+TiVo DVRs with Network Remote Control enabled broadcast `_tivo-remote._tcp.local.` over mDNS and appear automatically under **Settings → Devices & services**. Click **Configure**, confirm or edit the box name, optionally enter your 10-digit **Media Access Key (MAK)** for port-1502 Mind WebSocket enrichment, and Home Assistant validates the connection and adds the device (capturing model, firmware version, and TSN).
 
 To add a box manually instead:
 
 1. Settings → Devices & services → **Add integration** → **TiVo**.
-2. Enter the box's **Host** (IP or hostname), **Port** (default `31339`), and **Name**.
-3. Home Assistant probes port 31339 and adds the device if it connects and isn't held by another client.
+2. Enter the box's **Host** (IP or hostname), **Port** (default `31339`), **Name**, and optional **Media Access Key**.
+3. Home Assistant probes port 31339 (and port 1502 if a MAK was provided) and adds the device.
 
-To change the IP, port, or display name later, use **Reconfigure** on the integration's entry. Favorites, entity IDs, and history stay intact.
+To change the IP, port, display name, or MAK later (including adding or removing the MAK), use **Reconfigure** on the integration's entry. Favorites, entity IDs, and history stay intact.
 
 ## TiVo Remote card
 
@@ -65,8 +66,8 @@ The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-
 
 Pick one TiVo `remote` entity in the visual editor, and the card automatically finds the sibling entities on the same device:
 
-- **Status bar:** live channel number, matching favorite name and logo, and a `REC` indicator when the tuner is recording.
-- **Controls:** arched `Live TV` / `TiVo` bubble / `Guide` crown, circular D-pad with silver `Select` dome, `Info` / `Clear` / `Last`, blue `CH ▲/▼` rocker, red `Thumbs Down` / `REC` / green `Thumbs Up`, and the concave `Pause` circle (`Play`, `Rewind`, `Pause`, `Fast Forward`, `Slow`) with `Replay` (8 s) and `Advance` (30 s). Wide cards (`≥ 510 px`) lay navigation and trick-play side-by-side; narrower cards stack them in classic vertical peanut order.
+- **Status bar:** live channel number and matching favorite name/logo - plus the live show or playing recording title and `PAUSED` / `SLOW` / `FF` badges when Mind WebSocket enrichment is enabled - alongside a `REC` indicator when any tuner is recording.
+- **Controls:** arched `Live TV` / `Info` / `TiVo` bubble / `Guide` / `My Shows` crown, continuous circular D-pad ring with satin gunmetal `Select` dome, `Clear` / `Last`, blue `CH ▲/▼` rocker, contoured red `Thumbs Down` / `REC` / green `Thumbs Up` in the waist, and the Premiere squircle trick-play cluster (`Play`, `Rewind`, circular muted-yellow `Pause`, `Fast Forward`, `Slow`) with `Replay` (8 s) and `Advance` (30 s). Wide cards (`≥ 510 px`) lay navigation and trick-play side-by-side; narrower cards stack them in classic vertical peanut order.
 - **Favorites tray:** auto-populated from your configured favorite `button` entities, sorted numerically by channel, with channel logos (and hidden when no favorites are configured).
 
 ```yaml
@@ -89,16 +90,17 @@ If you already standardize on [Nerwyn/universal-remote-card](https://github.com/
 
 ## Favorites (Options)
 
-Open **Configure** on the TiVo entry to add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`).
+Open **Configure** on the TiVo entry to import, add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`).
 
-- Check **Add another favorite after this one** to enter several channels in one pass.
+- **Import channels from TiVo** (when a MAK is configured): pulls your box's received OTA channel lineup via `channelSearch` (`7.1 - KTBCDT (Fox Affiliate)`, etc.) so you can check the channels you want in one pass, then edit names or add logos afterward.
+- Check **Add another favorite after this one** to enter several channels manually in one pass.
 - Editing a favorite preserves its entity ID and lets you clear or swap its logo.
 - Removing favorites deletes their button entities from Home Assistant's entity registry on reload.
 - Channel logos are user-supplied (nothing is bundled in this repo). [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) has 512 px dark-optimized PNGs for most US affiliates; check its license before redistributing.
 
 ## Entities
 
-All entities attach to one TiVo device and go unavailable if the port-31339 connection drops.
+All entities attach to one TiVo device. Port-31339 entities go unavailable if port 31339 drops; port-1502 enrichment fails open so remote and favorite control never wait on Mind WebSocket.
 
 ### Remote (`remote.<name>`)
 
@@ -118,21 +120,13 @@ data:
 
 Because TiVo DVRs stay on and have no discrete power state over port 31339, `remote` reports `on` while connected and treats `remote.turn_on` / `remote.turn_off` as no-ops so dashboards and groups never toggle `STANDBY` by accident. Send `STANDBY` explicitly with `remote.send_command` if you want it.
 
-### Favorite buttons (`button.<name>_<favorite>`)
+### Media player (`media_player.<name>`)
 
-One momentary button per favorite configured in Options, with its logo as `entity_picture` (or `mdi:television-classic` when blank) and its normalized `channel` as an attribute. Pressing tunes via `SETCH` (formatting OTA subchannels as `SETCH 7 1` on the wire); if the box is in a menu or playing a recording (`CH_FAILED NO_LIVE`), the client automatically sends `TELEPORT LIVETV`, waits for `LIVETV_READY`, and retries the tune.
+Enabled by default when a **MAK** is configured (disabled by default on port-31339-only setups so users without a MAK opt in deliberately).
 
-### Channel sensor (`sensor.<name>_channel`)
-
-Reports the normalized current channel from `CH_STATUS` (e.g. `7.1` or `613`), or `unknown` if the box connected outside Live TV before any `CH_STATUS` arrived. When the channel matches a configured favorite, it exposes `channel_name` and that favorite's logo as `entity_picture`, alongside `reason` (`LOCAL`, `REMOTE`, or `RECORDING`).
-
-### Recording binary sensor (`binary_sensor.<name>_recording`)
-
-`on` when `CH_STATUS` reports `RECORDING` on the active tuner, `off` for `LOCAL` or `REMOTE`, and `unknown` before the first `CH_STATUS`.
-
-### Media player (`media_player.<name>`) - disabled by default
-
-Optional entity for Tile / Media Control cards and Assist. Enable it from the device page if you want it. It exposes play, pause, channel up/down (`next_track` / `previous_track`), `TELEPORT` screens as `source_list` (`Live TV`, `TiVo`, `Guide`, `My Shows`), matching favorite logos as artwork, and channel tuning via `media_player.play_media` (accepting either a channel number or a favorite's name):
+- **With MAK (port 1502):** true `playing` / `paused` / `idle` state, live show title and episode/description for both Live TV and My Shows recording playback, duration and playback position with scrubbing (`media_player.media_seek`), `TELEPORT` screens as `source_list` (`Live TV`, `TiVo`, `Guide`, `My Shows`), and native **Media Browser** (`Live TV (On Now)` with favorites first, plus `My Shows` folders and recordings launching directly via `uiNavigate`).
+- **Without MAK (port 31339 only):** transport (`play`, `pause`, `next_track`, `previous_track`), `TELEPORT` sources, favorite logos, and channel tuning via `media_player.play_media` (reporting `playing` when a channel is active and `idle` otherwise).
+- Intentionally exposes no volume or power features.
 
 ```yaml
 action: media_player.play_media
@@ -143,11 +137,21 @@ data:
   media_content_id: "7.1"
 ```
 
-It intentionally exposes no volume or power features, and because port 31339 doesn't report play vs. pause state or playback position, it reports `playing` whenever a live channel is active and `idle` otherwise.
+### Favorite buttons (`button.<name>_<favorite>`)
+
+One momentary button per favorite configured in Options, with its logo as `entity_picture` (or `mdi:television-classic` when blank) and its normalized `channel` as an attribute. Pressing tunes via `SETCH` (formatting OTA subchannels as `SETCH 7 1` on the wire); if the box is in a menu or playing a recording (`CH_FAILED NO_LIVE`), the client automatically sends `TELEPORT LIVETV`, waits for `LIVETV_READY`, and retries the tune.
+
+### Sensors and binary sensor
+
+- **Channel (`sensor.<name>_channel`):** normalized current channel from `CH_STATUS` (`7.1`, `613`), matching favorite `channel_name` and `entity_picture`, plus `program_title`, `program_subtitle`, `call_sign`, `playback_type`, and `playback_speed` when Mind WebSocket is active.
+- **Recording (`binary_sensor.<name>_recording`):** `on` when either `CH_STATUS` reports `RECORDING` or Mind WebSocket reports an active recording on any tuner (catching background-tuner recordings too).
+- **Disk usage (`sensor.<name>_disk_usage`, MAK only):** percentage of DVR storage used (`used_gb` / `total_gb` attributes).
+- **Active recordings (`sensor.<name>_active_recordings`, MAK only):** live count across all tuners with titles, channels, and end times.
+- **Scheduled recordings (`sensor.<name>_scheduled_recordings`, MAK only):** To-Do count with next upcoming recording title, channel, and start time.
 
 ## Troubleshooting
 
-- **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, current coordinator state, and the last 50 raw protocol lines, with the host/IP, TSN, and unique ID redacted.
+- **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
 - **Debug log:**
 
   ```yaml
@@ -160,10 +164,10 @@ It intentionally exposes no volume or power features, and because port 31339 doe
 
 ## Known limitations
 
-- **Single TCP client:** port 31339 accepts one controller at a time - a second connection gets an immediate EOF while the first stays open, and the Premiere needs ~100 ms after close before freeing the slot (the client retries transient busy-EOF briefly on start/reload). Another app holding port 31339 will block Home Assistant.
-- **No network volume or discrete power state:** TiVo passes volume to the TV or AVR over IR only, and `STANDBY` is an IR toggle rather than power state.
-- **No cloud EPG or playback-item metadata:** guide data and Zap2It/Schedules Direct lookups are intentionally out of scope. Port 31339 doesn't report which recording is playing back or whether Live TV is paused.
-- **Non-Live-TV silence:** connecting while the box is in TiVo Central, Standby, or recording playback succeeds silently with no `CH_STATUS` until Live TV is entered, so the channel and recording sensors stay `unknown` until then.
+- **Single TCP client on port 31339:** port 31339 accepts one controller at a time - a second connection gets an immediate EOF while the first stays open, and the Premiere needs ~100 ms after close before freeing the slot (the client retries transient busy-EOF briefly on start/reload). Port 1502 (Mind WebSocket) accepts multiple concurrent clients.
+- **No network volume or discrete power state:** TiVo passes volume to the TV or AVR over IR only, and `STANDBY` is an IR toggle rather than discrete power state (`bodyConfigSearch.state` remains `"active"` in standby).
+- **No cloud EPG:** guide data comes purely from the TiVo's local guide cache over port 1502 when a MAK is configured; Zap2It/Schedules Direct lookups are intentionally out of scope.
+- **Non-Live-TV silence (without MAK):** connecting on port 31339 alone while the box is in TiVo Central, Standby, or recording playback succeeds silently with no `CH_STATUS` until Live TV is entered.
 - **On-screen modals:** prompts like the end-of-recording delete dialog can temporarily block port-31339 control until dismissed or timed out.
 
 ## Related projects
@@ -176,7 +180,7 @@ It intentionally exposes no volume or power features, and because port 31339 doe
 
 Bug reports, device reports, and pull requests are welcome. Open an issue before starting anything larger than a small fix.
 
-[docs/PLAN.md](docs/PLAN.md) covers the verified protocol details, architecture, and future ideas (such as optional local Mind RPC enrichment on port 1413). `scripts/probe_tivo.py` is a bench probe for checking mDNS records and port-31339 framing against a live box (passive by default; `--cmd` mutates on-screen state).
+[docs/PLAN.md](docs/PLAN.md) covers architecture and ADRs; [docs/LOCAL_APIS.md](docs/LOCAL_APIS.md) documents the empirically verified port-1502 Mind WebSocket and port-443 TiVoConnect protocols. The read-only bench probes in `scripts/` (`probe_tivo.py`, `probe_mind_ws.py`, `probe_tivoconnect.py`) can be used against a live box.
 
 ```bash
 # HA latest (Python 3.14)
