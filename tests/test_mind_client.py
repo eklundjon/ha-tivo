@@ -631,13 +631,20 @@ async def test_mind_client_reconnects_and_stops_on_auth_failure(
     assert client.connected is True
     await client.stop()
 
-    # Auth failure should halt without spinning forever
+    # Auth failure should halt without spinning forever and fire on_auth_error once
     ws_bad = FakeWebSocket(_default_rpc_handler(mak="9999999999"))
     bad_session = FakeSession([ws_bad])
+    auth_errors = 0
+
+    def _on_auth_err() -> None:
+        nonlocal auth_errors
+        auth_errors += 1
+
     bad_client = TivoMindClient(
         bad_session,
         "192.168.42.83",
         "1234567890",
+        on_auth_error=_on_auth_err,
         reconnect_base_delay=0.01,
         periodic_refresh_interval=0,
     )
@@ -648,6 +655,7 @@ async def test_mind_client_reconnects_and_stops_on_auth_failure(
         await asyncio.sleep(0.01)
     assert bad_client.connected is False
     assert len(bad_session.connect_calls) == 1
+    assert auth_errors == 1
     await bad_client.stop()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -339,6 +340,49 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                 name=current_name,
                 mak=current_mak,
             ),
+            errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle reauthentication when the TiVo rejects the Media Access Key."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Prompt for an updated Media Access Key (or blank to disable Mind WS)."""
+        entry = self._get_reauth_entry()
+        host: str = entry.data[CONF_HOST]
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            mak = str(user_input.get(CONF_MAK, "")).strip()
+            if mak:
+                errors = await self._async_validate_mak(host, mak)
+            if not errors:
+                new_data = dict(entry.data)
+                if mak:
+                    new_data[CONF_MAK] = mak
+                else:
+                    new_data.pop(CONF_MAK, None)
+                return self._async_update_and_abort(
+                    entry,
+                    reason="reauth_successful",
+                    data=new_data,
+                )
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        CONF_MAK, description={"suggested_value": ""}
+                    ): _MAK_SELECTOR,
+                }
+            ),
+            description_placeholders={"name": entry.title, "host": host},
             errors=errors,
         )
 

@@ -94,7 +94,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     mind_coordinator: TivoMindCoordinator | None = None
     mak = str(entry.data.get(CONF_MAK, "")).strip()
     if mak:
-        mind_client = TivoMindClient(async_get_clientsession(hass), host, mak)
+        mind_client = TivoMindClient(
+            async_get_clientsession(hass),
+            host,
+            mak,
+            on_auth_error=lambda: entry.async_start_reauth(hass),
+        )
         mind_coordinator = TivoMindCoordinator(hass, entry, mind_client)
         mind_client.set_state_callback(mind_coordinator.handle_state_update)
         await mind_client.start()

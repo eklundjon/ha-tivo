@@ -41,6 +41,16 @@
         "data_description": {
           "mak": "10-digit MAK for port-1502 Mind WebSocket enrichment. Leave blank to disable."
         }
+      },
+      "reauth_confirm": {
+        "title": "Update TiVo Media Access Key",
+        "description": "{name} ({host}) rejected the configured Media Access Key on port 1502. Enter the current 10-digit MAK, or leave blank to disable Mind WebSocket enrichment.",
+        "data": {
+          "mak": "Media Access Key (optional)"
+        },
+        "data_description": {
+          "mak": "10-digit MAK (Settings & Messages -> Account & System Information -> Media Access Key). Leave blank to use port 31339 only."
+        }
       }
     },
     "error": {
@@ -52,7 +62,8 @@
     },
     "abort": {
       "already_configured": "This TiVo is already configured.",
-      "reconfigure_successful": "TiVo configuration updated."
+      "reconfigure_successful": "TiVo configuration updated.",
+      "reauth_successful": "TiVo Media Access Key updated."
     }
   },
   "options": {

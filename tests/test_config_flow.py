@@ -502,3 +502,65 @@ async def test_reconfigure_add_and_clear_mak(
     assert CONF_MAK not in entry.data
     assert entry.data[CONF_TSN] == MOCK_TSN
     assert entry.runtime_data.mind_client is None
+
+
+async def test_reauth_flow_updates_or_clears_mak(
+    hass: HomeAssistant, setup_integration_with_mak, caplog
+) -> None:
+    """Reauth flow validates a new MAK or clears it when submitted blank."""
+    entry, client, mind_client = setup_integration_with_mak
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert len(flows) == 1
+    flow_id = flows[0]["flow_id"]
+    assert flows[0]["step_id"] == "reauth_confirm"
+
+    # Bad MAK shows form error.
+    with patch(
+        "custom_components.tivo.config_flow.validate_mind_connection",
+        new=AsyncMock(side_effect=TivoMindAuthError("rejected")),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_MAK: "0000000000"}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_MAK: "invalid_mak"}
+
+    # Valid MAK updates entry and reloads cleanly without deprecation warning.
+    caplog.clear()
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mind_client),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_MAK: "9876543210"}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_MAK] == "9876543210"
+    assert "has an update listener" not in caplog.text
+
+    # Reauth with blank MAK clears CONF_MAK and falls back to port 31339 only.
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    flows2 = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert len(flows2) == 1
+
+    with patch("custom_components.tivo.TivoClient", return_value=client):
+        result2 = await hass.config_entries.flow.async_configure(
+            flows2[0]["flow_id"], {CONF_MAK: ""}
+        )
+        await hass.async_block_till_done()
+
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "reauth_successful"
+    assert CONF_MAK not in entry.data
+    assert entry.runtime_data.mind_client is None

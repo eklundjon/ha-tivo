@@ -544,6 +544,7 @@ class TivoMindClient:
         port: int = DEFAULT_MIND_PORT,
         *,
         on_state_change: MindStateCallback | None = None,
+        on_auth_error: Callable[[], None] | None = None,
         connect_timeout: float = 8.0,
         request_timeout: float = 10.0,
         heartbeat: float = 30.0,
@@ -557,6 +558,7 @@ class TivoMindClient:
         self._mak = mak.strip()
         self._port = port
         self._on_state_change = on_state_change
+        self._on_auth_error = on_auth_error
         self._connect_timeout = connect_timeout
         self._request_timeout = request_timeout
         self._heartbeat = heartbeat
@@ -705,6 +707,15 @@ class TivoMindClient:
                     err,
                 )
                 self._update_state(connected=False)
+                if self._on_auth_error is not None:
+                    try:
+                        self._on_auth_error()
+                    except Exception:
+                        _LOGGER.exception(
+                            "Error in TiVo Mind auth-error callback for %s:%s",
+                            self._host,
+                            self._port,
+                        )
                 return
             except (
                 aiohttp.ClientError,
