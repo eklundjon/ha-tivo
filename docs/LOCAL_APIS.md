@@ -1,0 +1,238 @@
+# Local TiVo Network APIs (Series 4 / Premiere)
+
+Empirical reference for the local network interfaces exposed by a TiVo Series 4 (Premiere) running OTA firmware `20.7.4d.RC15-746-2-746` (`mindversion=7/25`), verified live in December 2026. It should be useful for anyone extending `ha-tivo` past Phase 1 or debugging local TiVo automation without cloud dependencies.
+
+*Note:* Everything below was confirmed directly against one Series 4 Premiere (OTA, 2 tuners). Roamio, Bolt, and Edge share the same protocols, though schema ceilings (`maxMindVersion`), tuner counts, and channel-number formatting vary by model and cable/Virgin lineup.
+
+---
+
+## Interface comparison
+
+| Interface | Port | Auth | Concurrency | Latency | Push events | Best used for |
+|---|---|---|---|---|---|---|
+| **TCP Remote** | `31339` | None (enable in UI) | **Single client** (~100 ms release cooldown) | 0.01–0.05 s | `CH_STATUS` (foreground tuner only) | Direct channel tuning (`SETCH` / `FORCECH`), zero-auth IR/teleport control |
+| **Mind WebSocket** | `1502` | **MAK only** (`bodyAuthenticate`) | **Multi-client** (verified 2+ concurrent) | 0.04–1.2 s | `tunerStateEventRegister`, `whatsOnSearch`, `videoPlaybackInfoEventRegister`, `recordingSearch` | Live EPG/now-playing, recording playback state + seeking, both tuners, My Shows/To-Do, disk usage, scheduling, launching recordings |
+| **Mind RPC (mTLS)** | `1413` | MAK + TiVo-signed `.p12` client cert | Multi-client | Similar to 1502 | Same RPC layer as 1502 | Only needed if a model/firmware lacks port 1502; carries `.p12` cert expiration and distribution friction |
+| **TiVoConnect** | `443` (HTTPS) | **MAK only** (HTTP Digest, user `tivo`) | Multi-client | 1.1 s top-level; ~5 s recursive (951 items) | None (polling only, `LastChangeDate` token) | Legacy XML listing and video download URLs; eclipsed by port 1502 for Home Assistant metadata |
+
+Port `1502` is the headline finding here: on `20.7.4d`, it speaks the full local Mind RPC (`MRPC/2`) protocol over plain LAN WebSocket using **only the 10-digit MAK** - no `cdata.p12` client certificate, no OpenSSL 3 cipher workarounds, and no `PartnerId` blocks on guide or recording queries.
+
+---
+
+## Channel-number formatting across interfaces
+
+The three interfaces disagree on how OTA subchannels are formatted. Normalize at every boundary:
+
+| Context | Format for channel 7.1 | Example |
+|---|---|---|
+| `ha-tivo` canonical | `<major>.<minor>` | `7.1` |
+| Port `31339` inbound (`CH_STATUS`) | 4-digit zero-padded, space-separated | `CH_STATUS 0007 0001 LOCAL` |
+| Port `31339` outbound (`SETCH`/`FORCECH`) | Unpadded, space-separated | `SETCH 7 1` |
+| Port `1502` Mind WS (`channelNumber`) | Hyphen-separated | `7-1` |
+| Port `443` TiVoConnect (`SourceChannel`) | Hyphen-separated | `7-1` |
+
+---
+
+## Port 1502 - Local Mind WebSocket (`MRPC/2`)
+
+### Transport and framing
+
+- **URL:** `ws://<host>:1502/` (unencrypted WebSocket; intended for local LAN use).
+- **Required subprotocol:** `Sec-WebSocket-Protocol: com.tivo.mindrpc.2`.
+- **Concurrency:** verified two independent WebSocket clients authenticating and querying in parallel while Home Assistant also held port `31339` open. WebSocket `ping` frames are accepted cleanly.
+- **Message framing:** each WebSocket text frame carries one `MRPC/2` message (binary frames, if ever received, decode the same way):
+
+```text
+MRPC/2 <header_bytes> <body_bytes>\r\n
+Type: request\r\n
+RpcId: <monotonic int>\r\n
+SchemaVersion: 17\r\n
+Content-Type: application/json\r\n
+RequestType: <operation>\r\n
+ResponseCount: single|multiple\r\n
+BodyId: <tsn:...> (or empty / "-")\r\n
+X-ApplicationName: Quicksilver\r\n
+X-ApplicationVersion: 1.2\r\n
+X-ApplicationSessionId: 0x<hex>\r\n
+\r\n
+{"type":"<operation>", ...}
+```
+
+- `<header_bytes>` is the UTF-8 byte length of the header block **plus 2** (counting the separating `\r\n`).
+- `<body_bytes>` is the UTF-8 byte length of the JSON body.
+- Responses arrive as `MRPC/2` text frames with `Type: response`, `RpcId: <id>`, `Content-Type: application/json`, and `IsFinal: true|false`. Split on the first `\r\n\r\n` only (JSON bodies may contain newlines).
+- **Schema versions (verified on `20.7.4d`, `mindversion=7/25`):** `14`, `17`, and `25` all succeed; `26` and above return `{"type": "error", "code": "routingError", "text": "Unsupported schema version"}`. Using `17` (matching `kmttg`) avoids newer-grammar behavior changes while supporting every operation below.
+- **Partner identity:** port `1502` runs under `PartnerId 3787`. Unknown or unauthorized operations return `{"type": "error", "code": "routingError", "text": "PartnerId 3787 does not have access to operation <op>."}`.
+
+### Authentication (`bodyAuthenticate`)
+
+Must be the first request on each WebSocket connection.
+
+Request:
+```json
+{
+  "type": "bodyAuthenticate",
+  "credential": {
+    "type": "makCredential",
+    "key": "<10-digit MAK>"
+  }
+}
+```
+
+- **Success (`~0.04 s`):** `{"type": "bodyAuthenticateResponse", "status": "success", ...}`.
+  - *Security note:* the box echoes the MAK back in the success payload (`mediaAccessKey`). Never log raw `bodyAuthenticate` responses.
+- **Bad MAK:** `{"type": "bodyAuthenticateResponse", "status": "failure", "message": "Authentication failed", "mediaAccessKey": ""}`.
+
+### Push subscriptions (`ResponseCount: multiple`)
+
+Requests sent with `ResponseCount: multiple` return an initial snapshot with `IsFinal: false` and continue pushing asynchronous updates on the same `RpcId` until the socket closes. All four below were verified live:
+
+#### 1. `tunerStateEventRegister` - live tuner channels and EPG offers
+- **Request:** `{"bodyId": "tsn:<TSN>"}` (latency `~1.15 s` initial push).
+- **Pushes on:** channel changes, foreground/background tuner swaps (e.g. pressing `liveTv`), recording start/stop.
+- **Payload:** `{"type": "tunerStateEvent", "state": [ ... ]}` with one entry per tuner (`tunerId: "foreground"` and `"background"`):
+  - `channel`: `channelNumber` (`"7-1"`), `callSign` (`"KTBCDT"`), `channelId`, `stationId`, `isHdtv`, `isDigital`, `logoIndex`, `sourceType` (`"terrestrial"`).
+  - `offer`: full currently-airing guide entry - `title`, `description`, `startTime` (UTC `"YYYY-MM-DD HH:MM:SS"`), `duration` (seconds), `offerId`, `collectionId`, `contentId`, `category[]`, `videoResolution`, `cc`, `isNew`.
+- **Caveat:** `tunerState` entries only contain `["channel", "offer", "tunerId", "type"]` - they do **not** include an `isRecording` flag. Use a `recordingSearch` monitor to track active recordings.
+
+#### 2. `whatsOnSearch` - what is actually on screen
+- **Request:** `{"bodyId": "tsn:<TSN>"}` (`ResponseCount: multiple`, latency `~1.06 s`).
+- **Pushes on:** switching between Live TV, menus, and recording playback; channel changes; starting a recording on the foreground tuner.
+- **Observed `playbackType` values:**
+  - `"liveCache"` - watching Live TV. Includes `channelIdentifier` (`channelNumber`, `stationId`, `sourceType`), `offerId`, `collectionId`, `contentId`, `activeAudioStream`, `availableAudioStream`. If the foreground live channel is actively being recorded, `recordingId` is also populated.
+  - `"recording"` - playing back a recorded show from My Shows / Suggestions. Includes **`recordingId`** (`"tivo:rc.<id>"`), `collectionId`, `contentId`, `offerId`, `channelIdentifier`, and audio streams. Follow up with `recordingSearch` by `recordingId` for full title/episode/description metadata.
+  - `"loopset"` - TiVo menu background video loop or standby screen.
+  - `"idle"` - non-video UI screen (e.g. TiVo Central).
+
+#### 3. `videoPlaybackInfoEventRegister` - real-time transport state and position
+- **Request:** `{"throttleDelay": 1000}` (`ResponseCount: multiple`, no `bodyId` required).
+- **Payload:**
+```json
+{
+  "type": "videoPlaybackInfoEvent",
+  "begin": "0",
+  "end": "1801397",
+  "position": "180000",
+  "speed": 100,
+  "virtualPosition": "1796220416818",
+  "streamPosition": "181689"
+}
+```
+- `begin`, `end`, `position` are **stringified milliseconds**.
+  - During recording playback: `begin="0"`, `end` = total recording duration in ms, `position` = current playback cursor in ms.
+  - During Live TV (`liveCache`): `end` grows up to `"1800000"` (the 30-minute live buffer); `position == end` at the live edge and drops behind when paused or rewound.
+  - In menus / standby (`loopset` / `idle`): `begin="0"`, `end="0"`, `position="0"`, `speed=0`.
+- **Verified `speed` values (integer percent of 1x):**
+  - `0` - paused / stopped / idle
+  - `20` - slow motion (`0.2x`)
+  - `100` - normal play (`1x`)
+  - `300` - fast forward 1 (`3x`)
+  - `1800` - fast forward 2 (`18x`)
+  - `6000` - fast forward 3 (`60x`)
+  - *(Note: pressing `reverse` from `slow` stepped to `0`; multi-step rewind speeds from `play` were not tested separately.)*
+- **Chatty:** pushes roughly every 1 s during active playback (and bursts on trick-play/channel switches). Throttle or coalesce before writing Home Assistant entity state.
+
+#### 4. `recordingSearch` (`state: ["inProgress"]`) - live active recordings
+- **Request:** `{"bodyId": "tsn:<TSN>", "state": ["inProgress"], "count": 10, "levelOfDetail": "medium"}` with `ResponseCount: multiple`.
+- **Verified behavior:** pushes an empty `recordingList` when idle, pushes a 1-item list when Tuner 1 starts recording, pushes a 2-item list when Tuner 2 starts recording simultaneously, and pushes back down to empty when recordings stop. Each item carries `recordingId`, `title`, `description`, `channel`, `actualStartTime`, `actualEndTime`, `duration`, `offerId`, `subscriptionIdentifier`.
+
+### On-demand read queries (`ResponseCount: single`)
+
+| Operation | Verified parameters | Latency | Returns |
+|---|---|---|---|
+| `bodyConfigSearch` | `{"bodyId": "-"}` | `0.04 s` | `bodyId` (`tsn:<TSN>`), `softwareVersion`, `userDiskSize`, `userDiskUsed` (KB; e.g. `267909120 / 1922744016` = 13.9%), `timeZoneName`, `secondsFromGmt`, `networkInterface[]`, `imageFetchingInfo.baseImageUrl`, `state`. *Caveat:* `state: "active"` reflects TiVo service status, **not** power standby (it stays `"active"` after `keyEventSend("standby")`). |
+| `channelSearch` | `{"bodyId": ..., "isReceived": true, "noLimit": true, "levelOfDetail": "high"}` | `0.20 s` | Full OTA received lineup (57 total, 56 digital on test box): `channelNumber`, `callSign`, `affiliate`, `isHdtv`, `isDigital`, `isFavorite`, `isHidden`, `stationId`, `channelId`, `logoIndex`. |
+| `offerSearch` | `{"bodyId": ..., "stationId": ["tivo:st...."], "minEndTime": ..., "maxStartTime": ..., "levelOfDetail": "high", "count": N}` | `0.17 s` | Guide offers for the filtered station/window. Requires at least one refserver filter (`stationId`, `title`, etc. - unfiltered calls fail with `badArgument: No refserver filters provided`). `levelOfDetail: "high"` includes category `imageUrl`s under `http://i.tivo.com/images-production/...`. |
+| `gridRowSearch` | `{"bodyId": ..., "minEndTime": ..., "maxStartTime": ..., "orderBy": ["channelNumber"], "anchorChannel": "7-1", "rowCount": N, "levelOfDetail": "low"\|"medium"}` | `0.19 s` | Multi-channel EPG grid rows starting at `anchorChannel` (must be a plain string, not an object; `orderBy` is required). Also exposes friendly `name` (e.g. `"KTBC HDTV"`) and `standardChannelNumber`. |
+| `collectionSearch` / `contentSearch` | `{"bodyId": ..., "collectionId": ...}` / `{"bodyId": ..., "contentId": ...}` | `<0.2 s` | Full series/episode metadata and category/show `image[]` URLs. |
+| `recordingFolderItemSearch` | Top-level: `{"bodyId": ..., "flatten": false, "count": N, "levelOfDetail": "medium"}`<br>Inside folder: `{"bodyId": ..., "parentRecordingFolderItemId": "tivo:rf.<id>", "count": N, "levelOfDetail": "medium"}` | `0.04 s` | Fast My Shows folder hierarchy: `recordingFolderItemId`, `childRecordingId`, `title`, `folderType` (`"series"`, `"suggestion"`), `folderItemCount`, `newItems`, `percentWatched`, `recordingStatusType`. Filtering out `folderType == "suggestion"` cleanly hides TiVo Suggestions. |
+| `recordingSearch` | `{"bodyId": ..., "state": ["complete"\|"inProgress"\|"scheduled"\|"deleted"], "count": N, "levelOfDetail": "low"\|"medium"}` | `0.10 s` | Flat recording list by state (`scheduled` = To-Do list; `deleted` = Recently Deleted). Note: omit `orderBy: ["-startTime"]` (returned empty on `20.7.4d`). |
+| `subscriptionSearch` | `{"bodyId": ..., "levelOfDetail": "medium", "count": N}` | `~0.1 s` | Season Passes / OnePasses (`subscriptionId`, `title`, `priority`, `idSetSource`, `keepBehavior`, `showStatus`, padding). |
+| `uiDestinationInstanceSearch` | `{"bodyId": ..., "uiDestinationType": "classicui", "noLimit": true, "levelOfDetail": "medium"}` | `~0.1 s` | Lists the 19 `x-tivo:classicui:*` URIs supported on the box (`livetv`, `playback`, `standby`, `todolist`, `seasonpass`, `suggestions`, `settings`, `systeminfo`, `wishlist`, `history`, etc.). |
+
+*(Note: `settingsGet` requires a `settingGroup` field; left unprobed since HA doesn't need box-settings mutation.)*
+
+### Control and mutation operations (verified)
+
+- **Remote keypresses (`keyEventSend`):**
+  - `{"event": "<name>"}` → `{"type": "success"}`.
+  - Verified names: `liveTv`, `tivo`, `pause`, `play`, `forward`, `reverse`, `slow`, `channelUp`, `standby`. ASCII digits use `{"event": "ascii", "value": "7"}` (from `kmttg`, not separately probed here).
+  - Note: pressing `liveTv` while already on Live TV swaps foreground and background tuners (same as the physical remote).
+- **Direct playback launch (`uiNavigate`):**
+  ```json
+  {
+    "uri": "x-tivo:classicui:playback",
+    "parameters": {
+      "fUseTrioId": "true",
+      "recordingId": "tivo:rc.2557429",
+      "fHideBannerOnEnter": "true"
+    }
+  }
+  ```
+  Starts playing the specified recording immediately (`{"type": "success"}`), pushing `whatsOnSearch` (`playbackType: "recording"`, `recordingId`) and `videoPlaybackInfoEvent` (`end` = duration ms).
+- **Seek playback (`videoPlaybackPositionSet`):**
+  - `{"offset": 180000}` (integer milliseconds) → `{"type": "success"}`. Verified jumping cleanly to `position="180000"` while paused during recording playback.
+- **Schedule or start a single recording (`subscribe`):**
+  ```json
+  {
+    "bodyId": "tsn:<TSN>",
+    "idSetSource": {
+      "type": "singleOfferSource",
+      "offerId": "<offerId>",
+      "contentId": "<contentId>"
+    },
+    "recordingQuality": "best",
+    "maxRecordings": 1,
+    "ignoreConflicts": false,
+    "keepBehavior": "fifo"
+  }
+  ```
+  Returns `{"type": "subscribeResult", "subscription": {"subscriptionId": "tivo:sb.<id>", ...}}`. Verified starting simultaneous live recordings on **both** tuners (foreground + background) and scheduling a future show into To-Do.
+- **Stop, cancel, delete, and unsubscribe (`recordingUpdate` / `unsubscribe`):**
+  - Stop in-progress recording: `recordingUpdate` with `{"bodyId": ..., "recordingId": ["tivo:rc.<id>"], "state": "complete"}`.
+  - Cancel scheduled (To-Do) recording: `recordingUpdate` with `state: "cancelled"`.
+  - Soft-delete (move to Recently Deleted): `recordingUpdate` with `state: "deleted"`.
+  - Permanent delete: `recordingUpdate` with `state: "contentDeleted"`.
+  - Remove single-offer / Season Pass subscription: `unsubscribe` with `{"bodyId": ..., "subscriptionId": "tivo:sb.<id>"}`.
+
+---
+
+## Port 443 - TiVoConnect (HTTPS XML)
+
+Verified as a comparison point; not needed for Phase 2 given port `1502`, but documented here in case an older or non-Premiere box ever lacks port `1502`.
+
+- **TLS:** Python 3.14 / OpenSSL 3 fails default handshake with `SSLV3_ALERT_HANDSHAKE_FAILURE`. Disabling cert verification (`CERT_NONE`, self-signed box cert) and setting `DEFAULT:@SECLEVEL=0` (with `OP_LEGACY_SERVER_CONNECT`) negotiates **`TLSv1.2`** (`AES256-GCM-SHA384`) cleanly.
+- **Auth:** HTTP Digest (`username="tivo"`, `password=<MAK>`).
+- **Endpoints verified (`GET https://<host>/TiVoConnect`):**
+  - `Command=QueryContainer&Container=/` (`0.49 s`): lists root containers (`x-tivo-container/tivo-videos`, `x-tivo-container/tivo-videostream`).
+  - `Command=QueryContainer&Container=/NowPlaying&ItemCount=10` (`1.09 s`): top-level folders + loose recordings and a `LastChangeDate` hex timestamp (`0x6B0FFC78`) for change detection. Does **not** expose `InProgress` items nested inside folders.
+  - `Command=QueryContainer&Container=/NowPlaying&Recurse=Yes&ItemCount=10` (`4.93 s`): flattened recordings with `Title`, `EpisodeTitle`, `Description`, `SourceChannel` (`7-1`), `SourceStation` (`KTBCDT`), `Duration`, `CaptureDate`, `PausePointTime`, `HighDefinition`. Slow on Series 4 when TiVo Suggestions has hundreds of items (942 on test box).
+- **Limitations:** read-only, polling-only, no live EPG, no playback state, no disk usage, no To-Do list, and no playback launch.
+
+---
+
+## What this unlocks for `ha-tivo` Phase 2
+
+Keeping port `31339` as the zero-auth Phase 1 core (so users without a MAK still get full remote control, favorites, and `CH_STATUS`) and adding **optional MAK-authenticated port `1502` Mind WebSocket** as an opt-in fail-open enrichment layer (ADR-008) unlocks:
+
+1. **Real `media_player` parity:**
+   - True `playing` / `paused` / `idle` state (from `whatsOnSearch` `playbackType` + `videoPlaybackInfoEvent.speed`).
+   - Current show title, episode/description, channel callsign, and duration/position progress bar - for **both** Live TV and recorded playback.
+   - Real scrubbing via `media_player.media_seek` (`videoPlaybackPositionSet`).
+   - Browsing and launching My Shows directly via `async_browse_media` (`recordingFolderItemSearch`) + `async_play_media` (`uiNavigate` `x-tivo:classicui:playback`).
+2. **Richer sensors:**
+   - Disk usage % (`userDiskUsed / userDiskSize` from `bodyConfigSearch`).
+   - Per-tuner live status (foreground + background channel and show) and active/scheduled recording counts + titles (pushed live by `recordingSearch` monitor).
+3. **One-click favorite import:**
+   - Pull received OTA channels (`channelSearch` with `callSign` + `affiliate` + `isFavorite`) in the Options flow instead of typing channel numbers by hand.
+4. **Richer TiVo Remote card:**
+   - Show the live program title (or playing recording title) and paused/trick-play badge in the card's status bar when Mind WS data is present, falling back cleanly to channel number + favorite name when MAK isn't configured.
+
+---
+
+## Open questions
+
+- **Model coverage for port `1502`:** confirmed on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) and used by `lart2150/kmttg` on Roamio/Bolt/Edge; unclear whether older Series 4 firmware or Virgin Media boxes expose port `1502`. If a box refuses port `1502`, Phase 2 should degrade cleanly to port `31339` only (ADR-008).
+- **Idle WebSocket lifetime:** need to verify whether a long-lived port `1502` connection with active `multiple` subscriptions stays open across hours/overnight with periodic WebSocket pings, or whether TiVo reaps idle sessions and needs reconnect + re-subscribe.
+- **Direct channel tuning over Mind WS:** `keyEventSend` works for relative keys (`channelUp`, etc.), whereas port `31339` `SETCH` still handles direct atomic subchannel tuning (`7 1`) cleanly. Keeping `SETCH` on port `31339` and metadata/playback/recordings on port `1502` plays to each interface's strength.
+- **Standby detection:** `bodyConfigSearch.state` stayed `"active"` in standby, and `whatsOnSearch` reported `"loopset"` (same as some menus). Unclear whether any other Mind RPC event or field distinguishes true standby from TiVo Central.

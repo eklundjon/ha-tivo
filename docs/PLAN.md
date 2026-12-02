@@ -47,8 +47,9 @@ Xperi discontinued TiVo hardware in October 2025. That means the protocols are e
 | Interface | Port | Transport / Auth | Gives you | Status here |
 |---|---|---|---|---|
 | **TCP Remote Protocol** | 31339 | Raw TCP, no auth (enable "Allow Network Remote Control" on box) | Remote keypresses, channel tune, screen teleport, channel + recording-state push | **Phase 1 core.** Officially documented (Crestron partnership). Simple and stable. |
-| **TiVoConnect / NowPlaying** | 443 (HTTPS) | Digest auth: user `tivo`, password = MAK | XML list of **recordings** with metadata | Future. Not guide data and not on-screen playback state. Known retrieval bug. |
-| **Mind RPC** | 1413 | JSON over TLS, PKCS12 client cert + password + MAK | Guide/EPG, search, to-do, season passes, **live-channel now-playing** | Future. Reverse-engineered; Series 4 is the reference platform. Heaviest lift. |
+| **Mind WebSocket** | 1502 | Plain LAN WebSocket (`com.tivo.mindrpc.2`), **MAK only** (`bodyAuthenticate`) | Live guide/EPG, playback state (`playing`/`paused`/position/seek), active recording ID on screen, both tuners, My Shows/To-Do, disk usage, scheduling, playback launch | **Phase 2 target (verified live).** Same `MRPC/2` protocol as 1413 with no `.p12` cert. See [LOCAL_APIS.md](LOCAL_APIS.md). |
+| **TiVoConnect / NowPlaying** | 443 (HTTPS) | Digest auth: user `tivo`, password = MAK (needs `@SECLEVEL=0` on OpenSSL 3) | XML list of **recordings** with metadata | Verified, superseded by port 1502 for HA (slower, polling-only, no guide/playback state). |
+| **Mind RPC (mTLS)** | 1413 | JSON over TLS, PKCS12 client cert + password + MAK | Same RPC layer as port 1502 | Fallback only if a model lacks port 1502; carries `.p12` cert expiration and distribution friction. |
 
 ---
 
@@ -171,35 +172,36 @@ Ordered by dependency; each step is one commit/PR.
 
 ## Future avenues (Series 4 specific)
 
-### Mind RPC (port 1413) - local live-guide enrichment
+See [LOCAL_APIS.md](LOCAL_APIS.md) for the full empirically verified protocol reference (port 1502 Mind WebSocket and port 443 TiVoConnect).
 
-Subscription-free local alternative to Schedules Direct: combine `CH_STATUS` (live channel) with an RPC guide/offer lookup for live program title and art.
+### Mind WebSocket (port 1502) - MAK-only local enrichment
 
-- Series 4 is the original RPC target (`arantius/TiVo-Commander` was built for Premiere; `kmttg` gates RPC to Series 4+). Lowest schema version / thinnest dialect, but includes `offerSearch`, NPL, to-do, and remote.
-- Python reference: `michaeluhl/libtivomind` (`cert_path` + `cert_password` + `mak` on port 1413).
-- Catches to scope before committing: PKCS12 client cert + password (from TiVo apps) plus MAK; partner/entitlement gating (`Mind RPC PartnerID X does not have access to operation offerSearch`); legacy TLS and custom HTTP-like JSON framing; unofficial protocol (now frozen post-discontinuation).
-- Keep as an optional module/coordinator that enriches `media_player` and fails open. Still unsolved by any interface: identifying which *recording* is currently playing back.
+Verified live on `20.7.4d.RC15-746-2-746`: port 1502 speaks `MRPC/2` over plain LAN WebSocket (`Sec-WebSocket-Protocol: com.tivo.mindrpc.2`, `SchemaVersion: 17`, `PartnerId 3787`) using **only the 10-digit MAK** (no `cdata.p12` client certificate, following `lart2150/kmttg`).
 
-### Recordings list (TiVoConnect NowPlaying XML, or RPC NPL)
+- Supports multi-client concurrent sessions alongside port 31339 and native push subscriptions (`ResponseCount: multiple`) for `tunerStateEventRegister` (both tuners + live guide `offer`), `whatsOnSearch` (`liveCache` vs. `recording` with `recordingId` vs. `loopset`/`idle`), `videoPlaybackInfoEventRegister` (real-time play/pause/trick-play `speed` and ms `position`), and `recordingSearch` (`inProgress`).
+- Also supports `channelSearch` (received OTA lineup + callsigns + on-box favorites), `bodyConfigSearch` (disk usage %), `recordingFolderItemSearch` (fast My Shows browsing, ~0.04 s), `gridRowSearch` / `offerSearch`, `uiNavigate` (`x-tivo:classicui:playback`), `videoPlaybackPositionSet` (seeking), and `subscribe` / `recordingUpdate` / `unsubscribe`.
+- Keep as an optional module/coordinator gated on an optional MAK so Phase 1 stays zero-auth and control never waits on enrichment (ADR-008).
 
-`https://<ip>/TiVoConnect?Command=QueryContainer&Container=/NowPlaying&Recurse=Yes`, digest auth (`tivo` / MAK). Lists recorded shows, not what's on screen. Known retrieval bug (`kmttg` added an RPC NPL fallback). Low priority for an occasional-use OTA box.
+### Recordings list (TiVoConnect NowPlaying XML, port 443)
+
+Verified live (`GET https://<ip>/TiVoConnect?Command=QueryContainer&Container=/NowPlaying`, Digest auth `tivo`/MAK, TLS 1.2 with `DEFAULT:@SECLEVEL=0`). Works, but `Recurse=Yes` takes ~5 s on Series 4 with 942 TiVo Suggestions and offers no live guide, playback state, or playback launch. Superseded by port 1502 for Phase 2.
 
 ---
 
 ## References
 
-- **Protocol:** Official *TiVo TCP Network Remote Control Protocol v1.1* PDF; TiVoCommunity "TiVo UI Control via Telnet - No Hacking Required!" thread; `wmcbrine/tivoremote`.
+- **Protocol:** Official *TiVo TCP Network Remote Control Protocol v1.1* PDF; TiVoCommunity "TiVo UI Control via Telnet - No Hacking Required!" thread; `wmcbrine/tivoremote`; [LOCAL_APIS.md](LOCAL_APIS.md).
 - **Existing HA integrations (read, don't fork):** `BookCatKid/ha-tivo`, `groupwhere/homeassistant-tivo`, `Timman70/hass-tivo`, `bertbert72/HomeAssistant_VirginTivo`, `merdely/ha-tivo`.
 - **Channel logos:** `tv-logo/tv-logos`.
-- **Mind RPC (future):** `michaeluhl/libtivomind`, `arantius/TiVo-Commander`, arantius gist `1009602` (`mdns-tivo-forgery.py`), `kmttg`.
-- **HTTP recordings (future):** `Dan203/pytivo`.
+- **Mind RPC / WebSocket:** `lart2150/kmttg` (`TiVoRPCLocalWS`, `WebSocketRPC`, `Remote`), `michaeluhl/libtivomind`, `arantius/TiVo-Commander`, arantius gist `1009602` (`mdns-tivo-forgery.py`).
+- **HTTP recordings:** `Dan203/pytivo`.
 
 ---
 
 ## Open questions
 
-- **Recording-state `CH_STATUS` details:** confirm exact `CH_STATUS ... RECORDING` behavior on a live recording (and `CH_FAILED RECORDING <title>` if both tuners are busy).
-- **(Future, Mind RPC):** which client cert / partner identity has entitlement for `offerSearch` on this Series 4 firmware (`mindversion=7/25`)?
+- **Recording-state `CH_STATUS` details:** confirm exact `CH_STATUS ... RECORDING` behavior on port 31339 (and `CH_FAILED RECORDING <title>` if both tuners are busy).
+- **Port 1502 model coverage and idle lifetime:** verify whether long-lived WebSocket subscriptions stay open overnight with pings, and note model coverage beyond Series 4 (`20.7.4d`) / Roamio / Bolt / Edge.
 
 ---
 
