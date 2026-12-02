@@ -122,6 +122,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     _attr_name = None
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_entity_registry_enabled_default = False
+    _unrecorded_attributes = frozenset({"program_description"})
 
     def __init__(
         self,

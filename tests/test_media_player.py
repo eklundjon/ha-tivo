@@ -402,6 +402,7 @@ async def test_media_player_enabled_with_mak_and_mind_enrichment(
         features = state.attributes["supported_features"]
         assert features & MediaPlayerEntityFeature.SEEK
         assert features & MediaPlayerEntityFeature.BROWSE_MEDIA
+        assert "program_description" in TivoMediaPlayerEntity._unrecorded_attributes
 
         # Pause pushed via Mind WS -> PAUSED
         mock_mind_client._callback(

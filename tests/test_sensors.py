@@ -12,6 +12,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.tivo.client import TivoState
 from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
 from custom_components.tivo.mind_client import MindRecording, MindState
+from custom_components.tivo.sensor import (
+    TivoActiveRecordingsSensor,
+    TivoScheduledRecordingsSensor,
+)
 
 from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
 
@@ -202,6 +206,8 @@ async def test_mind_dvr_sensors_and_enriched_recording_sensor(
     assert sched.state == "1"
     assert sched.attributes["next_title"] == "Evening News"
     assert sched.attributes["next_channel"] == "7.1"
+    assert "recordings" in TivoActiveRecordingsSensor._unrecorded_attributes
+    assert "upcoming" in TivoScheduledRecordingsSensor._unrecorded_attributes
 
     # Mind WS disconnect -> Mind DVR sensors go unavailable while port-31339 channel stays up
     mind_client._callback(MindState(connected=False))

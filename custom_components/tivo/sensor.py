@@ -158,6 +158,7 @@ class TivoActiveRecordingsSensor(TivoMindEntity, SensorEntity):
     _attr_translation_key = "active_recordings"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:record-circle-outline"
+    _unrecorded_attributes = frozenset({"recordings"})
 
     def __init__(
         self, coordinator: TivoMindCoordinator, entry: TivoConfigEntry
@@ -192,6 +193,7 @@ class TivoScheduledRecordingsSensor(TivoMindEntity, SensorEntity):
     _attr_translation_key = "scheduled_recordings"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:calendar-clock"
+    _unrecorded_attributes = frozenset({"upcoming"})
 
     def __init__(
         self, coordinator: TivoMindCoordinator, entry: TivoConfigEntry
