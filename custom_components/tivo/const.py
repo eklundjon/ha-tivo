@@ -18,7 +18,7 @@ CONF_MODEL = "model"
 CONF_SW_VERSION = "sw_version"
 CONF_TSN = "tsn"
 
-PLATFORMS: tuple[Platform, ...] = (Platform.REMOTE,)
+PLATFORMS: tuple[Platform, ...] = (Platform.BUTTON, Platform.REMOTE)
 
 # Friendly display names for mDNS `platform` TXT values.
 PLATFORM_MODELS: dict[str, str] = {

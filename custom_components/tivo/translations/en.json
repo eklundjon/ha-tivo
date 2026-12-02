@@ -111,6 +111,9 @@
     },
     "command_failed": {
       "message": "TiVo command '{command}' failed: {error}"
+    },
+    "tune_failed": {
+      "message": "Could not tune TiVo to channel {channel}: {error}"
     }
   }
 }
