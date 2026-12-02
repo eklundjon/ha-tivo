@@ -1,0 +1,306 @@
+"""Tests for the TiVo config flow (user, zeroconf, and reconfigure)."""
+
+from __future__ import annotations
+
+from ipaddress import ip_address
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, SOURCE_ZEROCONF
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.tivo.client import TivoBusyError, TivoConnectionError
+from custom_components.tivo.const import (
+    CONF_MODEL,
+    CONF_SW_VERSION,
+    CONF_TSN,
+    DEFAULT_PORT,
+    DOMAIN,
+)
+
+from .conftest import MOCK_HOST, MOCK_MODEL, MOCK_NAME, MOCK_PORT, MOCK_SW_VERSION, MOCK_TSN
+
+MOCK_DISCOVERY = ZeroconfServiceInfo(
+    ip_address=ip_address(MOCK_HOST),
+    ip_addresses=[ip_address(MOCK_HOST)],
+    hostname="DVR-00A0.local.",
+    name=f"{MOCK_NAME}._tivo-remote._tcp.local.",
+    port=MOCK_PORT,
+    type="_tivo-remote._tcp.local.",
+    properties={
+        "protocol": "tivo-remote",
+        "path": "/",
+        "swversion": MOCK_SW_VERSION,
+        "platform": "tcd/Series4",
+        "TSN": MOCK_TSN,
+    },
+)
+
+
+# ── Manual user flow ───────────────────────────────────────────────────────────
+
+
+async def test_user_flow_success(hass: HomeAssistant) -> None:
+    """Manual setup validates port 31339 and creates a config entry."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ) as mock_validate,
+        patch(
+            "custom_components.tivo.async_setup_entry",
+            return_value=True,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: f" {MOCK_HOST} ", CONF_PORT: DEFAULT_PORT, CONF_NAME: "Living Room TiVo"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Living Room TiVo"
+    assert result["data"] == {CONF_HOST: MOCK_HOST, CONF_PORT: DEFAULT_PORT}
+    mock_validate.assert_awaited_once_with(MOCK_HOST, DEFAULT_PORT)
+
+
+async def test_user_flow_errors_and_recovery(hass: HomeAssistant) -> None:
+    """Connection errors show actionable form errors and allow retry."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+
+    for exc, expected_error in (
+        (TivoBusyError("busy"), "device_busy"),
+        (TivoConnectionError("refused"), "cannot_connect"),
+        (RuntimeError("boom"), "unknown"),
+    ):
+        with patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(side_effect=exc),
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {CONF_HOST: MOCK_HOST, CONF_PORT: DEFAULT_PORT, CONF_NAME: "TiVo"},
+            )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"base": expected_error}
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_PORT: DEFAULT_PORT, CONF_NAME: "TiVo"},
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_user_flow_duplicate_aborts(hass: HomeAssistant, config_entry) -> None:
+    """Manual setup aborts if an entry already uses the same host and port."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: MOCK_HOST, CONF_PORT: MOCK_PORT, CONF_NAME: "Duplicate"},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+# ── Zeroconf discovery flow ────────────────────────────────────────────────────
+
+
+async def test_zeroconf_discovery_and_confirm(hass: HomeAssistant) -> None:
+    """Zeroconf extracts TSN, model, firmware, and box name, then validates on confirm."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=MOCK_DISCOVERY
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "zeroconf_confirm"
+    assert result["description_placeholders"]["model"] == MOCK_MODEL
+
+    # First confirm fails busy -> shows form error.
+    with patch(
+        "custom_components.tivo.config_flow.validate_connection",
+        new=AsyncMock(side_effect=TivoBusyError("busy")),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_NAME: MOCK_NAME}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "device_busy"}
+
+    # Retry succeeds -> creates entry with TSN unique_id and metadata.
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_NAME: MOCK_NAME}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == MOCK_NAME
+    assert result["data"] == {
+        CONF_HOST: MOCK_HOST,
+        CONF_PORT: MOCK_PORT,
+        CONF_TSN: MOCK_TSN,
+        CONF_MODEL: MOCK_MODEL,
+        CONF_SW_VERSION: MOCK_SW_VERSION,
+    }
+    assert result["result"].unique_id == MOCK_TSN
+
+
+async def test_zeroconf_updates_existing_ip_on_dhcp_change(
+    hass: HomeAssistant, config_entry
+) -> None:
+    """Rediscovering a configured TSN at a new IP updates host and aborts."""
+    moved = ZeroconfServiceInfo(
+        ip_address=ip_address("192.168.42.99"),
+        ip_addresses=[ip_address("192.168.42.99")],
+        hostname="DVR-00A0.local.",
+        name=f"{MOCK_NAME}._tivo-remote._tcp.local.",
+        port=MOCK_PORT,
+        type="_tivo-remote._tcp.local.",
+        properties=dict(MOCK_DISCOVERY.properties),
+    )
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=moved
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert config_entry.data[CONF_HOST] == "192.168.42.99"
+
+
+async def test_zeroconf_aborts_if_already_added_manually(hass: HomeAssistant) -> None:
+    """Zeroconf does not prompt when a manual entry already exists for the same host."""
+    manual = MockConfigEntry(
+        domain=DOMAIN,
+        title="TiVo",
+        data={CONF_HOST: MOCK_HOST, CONF_PORT: MOCK_PORT},
+        unique_id=f"{MOCK_HOST}:{MOCK_PORT}",
+    )
+    manual.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=MOCK_DISCOVERY
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+# ── Reconfigure flow ───────────────────────────────────────────────────────────
+
+
+async def test_reconfigure_new_ip(hass: HomeAssistant, setup_integration) -> None:
+    """Reconfiguring to a new IP validates the new endpoint and updates the entry."""
+    entry, _client = setup_integration
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+
+    # Bad new IP shows error.
+    with patch(
+        "custom_components.tivo.config_flow.validate_connection",
+        new=AsyncMock(side_effect=TivoConnectionError("unreachable")),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: "192.168.42.200", CONF_PORT: MOCK_PORT, CONF_NAME: "Renamed TiVo"},
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+
+    # Reachable new IP updates and reloads.
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ) as mock_validate,
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: "192.168.42.200", CONF_PORT: MOCK_PORT, CONF_NAME: "Renamed TiVo"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    mock_validate.assert_awaited_once_with("192.168.42.200", MOCK_PORT)
+    assert entry.data[CONF_HOST] == "192.168.42.200"
+    assert entry.title == "Renamed TiVo"
+
+
+async def test_reconfigure_same_endpoint_skips_self_probe(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Renaming with the same host/port skips probing our own active port-31339 slot."""
+    entry, _client = setup_integration
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(side_effect=AssertionError("should not probe active slot")),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_PORT: MOCK_PORT, CONF_NAME: "Premiere"},
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.title == "Premiere"
+
+
+async def test_reconfigure_collision_with_other_entry_aborts(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Reconfiguring to another entry's host/port aborts already_configured."""
+    entry, _client = setup_integration
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        title="Second TiVo",
+        data={CONF_HOST: "192.168.42.90", CONF_PORT: MOCK_PORT},
+        unique_id="other-tsn",
+    )
+    other.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: "192.168.42.90", CONF_PORT: MOCK_PORT, CONF_NAME: MOCK_NAME},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"

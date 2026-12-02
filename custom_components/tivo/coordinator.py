@@ -1,0 +1,39 @@
+"""Push-based DataUpdateCoordinator for TiVo port-31339 state."""
+
+from __future__ import annotations
+
+import logging
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from .client import TivoClient, TivoState
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class TivoCoordinator(DataUpdateCoordinator[TivoState]):
+    """Coordinator fed by unsolicited CH_STATUS and connection updates from TivoClient."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        config_entry: ConfigEntry,
+        client: TivoClient,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_{config_entry.entry_id}",
+            update_interval=None,
+        )
+        self.client = client
+        self.data = client.state
+
+    @callback
+    def handle_state_update(self, state: TivoState) -> None:
+        """Push a new TivoState snapshot to subscribed entities."""
+        self.async_set_updated_data(state)

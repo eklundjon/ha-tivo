@@ -1,3 +1,54 @@
 {
-  "config": {}
+  "config": {
+    "flow_title": "{name} ({host})",
+    "step": {
+      "user": {
+        "title": "Connect to TiVo",
+        "description": "Enter the IP address or hostname of your TiVo DVR. Network Remote Control must be enabled in TiVo settings (port 31339).",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "name": "Name"
+        },
+        "data_description": {
+          "host": "IP address or hostname of the TiVo DVR.",
+          "port": "TCP Network Remote Control port (default 31339).",
+          "name": "Display name for the device in Home Assistant."
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Add discovered TiVo",
+        "description": "Found {model} ({name}) at {host}:{port}.",
+        "data": {
+          "name": "Name"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure TiVo",
+        "description": "Update the connection address or name for this TiVo DVR.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "name": "Name"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to port 31339. Confirm the IP address and that Network Remote Control is enabled on the TiVo.",
+      "device_busy": "The TiVo closed the connection immediately. Another app or integration is probably holding its single port-31339 connection.",
+      "unknown": "Unexpected error while connecting to the TiVo."
+    },
+    "abort": {
+      "already_configured": "This TiVo is already configured.",
+      "reconfigure_successful": "TiVo configuration updated."
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Could not connect to TiVo at {host}:{port}"
+    },
+    "device_busy": {
+      "message": "TiVo at {host}:{port} closed the connection immediately; another client may be connected"
+    }
+  }
 }
