@@ -7,7 +7,9 @@ from homeassistant.const import Platform
 DOMAIN = "tivo"
 DEFAULT_NAME = "TiVo"
 DEFAULT_PORT = 31339
+DEFAULT_MIND_PORT = 1502
 
+CONF_MAK = "mak"
 CONF_FAVORITES = "favorites"
 CONF_FAVORITE_CHANNEL = "channel"
 CONF_FAVORITE_ID = "id"

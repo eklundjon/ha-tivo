@@ -1,0 +1,647 @@
+"""Unit tests for the TiVo port-1502 Mind WebSocket client."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+import aiohttp
+import pytest
+
+from custom_components.tivo.mind_client import (
+    MIND_SCHEMA_FALLBACK,
+    MindPlaybackInfo,
+    MindProgram,
+    MindRecording,
+    MindState,
+    MindTunerState,
+    TivoMindAuthError,
+    TivoMindClient,
+    TivoMindCommandError,
+    TivoMindConnectionError,
+    decode_mrpc_frame,
+    encode_mrpc_frame,
+    validate_mind_connection,
+)
+
+
+def _make_response_frame(
+    rpc_id: int | str, body: dict[str, Any], *, is_final: bool = True
+) -> str:
+    eol = "\r\n"
+    headers = (
+        f"Type: response{eol}"
+        f"RpcId: {rpc_id}{eol}"
+        f"Content-Type: application/json{eol}"
+        f"IsFinal: {'true' if is_final else 'false'}{eol}"
+    )
+    body_str = json.dumps(body, separators=(",", ":"))
+    return f"MRPC/2 {len(headers) + 2} {len(body_str)}{eol}{headers}{eol}{body_str}"
+
+
+class FakeWSMessage:
+    def __init__(self, msg_type: aiohttp.WSMsgType, data: Any) -> None:
+        self.type = msg_type
+        self.data = data
+
+
+class FakeWebSocket:
+    """In-memory aiohttp.ClientWebSocketResponse stand-in for MRPC/2 testing."""
+
+    def __init__(self, handler: Any | None = None) -> None:
+        self._handler = handler
+        self._incoming: asyncio.Queue[FakeWSMessage] = asyncio.Queue()
+        self.sent: list[tuple[dict[str, str], dict[str, Any]]] = []
+        self.closed = False
+        self._exception: Exception | None = None
+
+    def push_text(self, text: str) -> None:
+        self._incoming.put_nowait(FakeWSMessage(aiohttp.WSMsgType.TEXT, text))
+
+    def push_response(
+        self, rpc_id: int | str, body: dict[str, Any], *, is_final: bool = True
+    ) -> None:
+        self.push_text(_make_response_frame(rpc_id, body, is_final=is_final))
+
+    def push_close(self) -> None:
+        self.closed = True
+        self._incoming.put_nowait(FakeWSMessage(aiohttp.WSMsgType.CLOSED, None))
+
+    async def send_str(self, data: str) -> None:
+        if self.closed:
+            raise aiohttp.ClientConnectionError("socket closed")
+        headers, body = decode_mrpc_frame(data)
+        self.sent.append((headers, body))
+        if self._handler is not None:
+            reply = self._handler(headers, body, self)
+            if reply is not None:
+                self.push_response(
+                    headers["RpcId"],
+                    reply,
+                    is_final=headers.get("ResponseCount") != "multiple",
+                )
+
+    async def receive(self) -> FakeWSMessage:
+        return await self._incoming.get()
+
+    async def close(self) -> None:
+        if not self.closed:
+            self.push_close()
+
+    def exception(self) -> Exception | None:
+        return self._exception
+
+    def __aiter__(self) -> FakeWebSocket:
+        return self
+
+    async def __anext__(self) -> FakeWSMessage:
+        msg = await self._incoming.get()
+        if msg.type == aiohttp.WSMsgType.CLOSED:
+            raise StopAsyncIteration
+        return msg
+
+
+class FakeSession:
+    """Fake aiohttp.ClientSession yielding scripted FakeWebSocket instances."""
+
+    def __init__(self, sockets: list[FakeWebSocket | Exception]) -> None:
+        self._sockets = list(sockets)
+        self.connect_calls: list[dict[str, Any]] = []
+
+    def ws_connect(self, url: str, **kwargs: Any) -> Any:
+        self.connect_calls.append({"url": url, **kwargs})
+        if not self._sockets:
+            raise aiohttp.ClientConnectionError("no scripted sockets left")
+        nxt = self._sockets.pop(0)
+
+        class _WSContext:
+            def __await__(self):
+                async def _open() -> FakeWebSocket:
+                    if isinstance(nxt, Exception):
+                        raise nxt
+                    return nxt
+
+                return _open().__await__()
+
+            async def __aenter__(self) -> FakeWebSocket:
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+
+            async def __aexit__(self, *_exc: Any) -> None:
+                if isinstance(nxt, FakeWebSocket):
+                    await nxt.close()
+
+        return _WSContext()
+
+
+def _default_rpc_handler(
+    *,
+    mak: str = "1234567890",
+    reject_schema_17: bool = False,
+    scheduled: list[dict[str, Any]] | None = None,
+) -> Any:
+    """Script a realistic Series 4 Premiere Mind WS responder."""
+    monitor_rpc_ids: dict[str, str] = {}
+
+    def handler(
+        headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket
+    ) -> dict[str, Any] | None:
+        req_type = headers["RequestType"]
+        if headers.get("ResponseCount") == "multiple":
+            monitor_rpc_ids[req_type] = headers["RpcId"]
+        ws.monitor_rpc_ids = monitor_rpc_ids  # type: ignore[attr-defined]
+
+        if req_type == "bodyAuthenticate":
+            key = body.get("credential", {}).get("key")
+            if key == mak:
+                return {
+                    "type": "bodyAuthenticateResponse",
+                    "status": "success",
+                    "mediaAccessKey": mak,
+                }
+            return {
+                "type": "bodyAuthenticateResponse",
+                "status": "failure",
+                "message": "Authentication failed",
+                "mediaAccessKey": "",
+            }
+
+        if req_type == "bodyConfigSearch":
+            if reject_schema_17 and headers.get("SchemaVersion") == "17":
+                return {
+                    "type": "error",
+                    "code": "routingError",
+                    "text": "Unsupported schema version",
+                }
+            return {
+                "type": "bodyConfigList",
+                "bodyConfig": [
+                    {
+                        "bodyId": "tsn:7460000000000A0",
+                        "softwareVersion": "20.7.4d.RC15-746-2-746",
+                        "userDiskSize": "2000000000",
+                        "userDiskUsed": "500000000",
+                    }
+                ],
+            }
+
+        if req_type == "tunerStateEventRegister":
+            return {
+                "type": "tunerStateEvent",
+                "state": [
+                    {
+                        "tunerId": "foreground",
+                        "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                        "offer": {
+                            "title": "Good Day Austin",
+                            "description": "Morning news",
+                            "duration": 3600,
+                            "offerId": "tivo:of.1",
+                            "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                        },
+                    },
+                    {
+                        "tunerId": "background",
+                        "channel": {"channelNumber": "7-2", "callSign": "KTBCDT2"},
+                        "offer": {"title": "Classic Movie", "duration": 7200},
+                    },
+                ],
+            }
+
+        if req_type == "whatsOnSearch":
+            return {
+                "type": "whatsOnList",
+                "whatsOn": [
+                    {
+                        "playbackType": "liveCache",
+                        "channelIdentifier": {"channelNumber": "7-1"},
+                    }
+                ],
+            }
+
+        if req_type == "videoPlaybackInfoEventRegister":
+            return {
+                "type": "videoPlaybackInfoEvent",
+                "begin": "0",
+                "end": "1800000",
+                "position": "1800000",
+                "speed": 100,
+            }
+
+        if req_type == "recordingSearch":
+            if body.get("state") == ["inProgress"]:
+                return {"type": "recordingList", "isTop": True, "isBottom": True}
+            if body.get("state") == ["scheduled"]:
+                return {
+                    "type": "recordingList",
+                    "recording": scheduled or [],
+                }
+            if body.get("recordingId") == ["tivo:rc.42"]:
+                return {
+                    "type": "recordingList",
+                    "recording": [
+                        {
+                            "recordingId": "tivo:rc.42",
+                            "title": "Community",
+                            "subtitle": "Intermediate Documentary Filmmaking",
+                            "description": "Pierce fakes a crisis.",
+                            "channel": {"channelNumber": "31-3", "callSign": "KGB"},
+                            "duration": 1800,
+                            "state": "complete",
+                        }
+                    ],
+                }
+            return {"type": "recordingList"}
+
+        if req_type == "channelSearch":
+            return {
+                "type": "channelList",
+                "channel": [
+                    {
+                        "channelNumber": "7-1",
+                        "callSign": "KTBCDT",
+                        "affiliate": "Fox Affiliate",
+                        "stationId": "tivo:st.1",
+                        "isDigital": True,
+                        "isHdtv": True,
+                        "isFavorite": True,
+                        "isHidden": False,
+                    },
+                    {
+                        "channelNumber": "99-1",
+                        "callSign": "HIDDEN",
+                        "isHidden": True,
+                    },
+                    {"channelNumber": "bad", "callSign": "BAD"},
+                ],
+            }
+
+        if req_type == "gridRowSearch":
+            return {
+                "type": "gridRowList",
+                "gridRow": [
+                    {
+                        "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                        "offer": [{"title": "Good Day Austin", "duration": 3600}],
+                    }
+                ],
+            }
+
+        if req_type == "recordingFolderItemSearch":
+            if body.get("parentRecordingFolderItemId") == "tivo:rf.100":
+                return {
+                    "type": "recordingFolderItemList",
+                    "recordingFolderItem": [
+                        {
+                            "recordingFolderItemId": "tivo:rf.101",
+                            "childRecordingId": "tivo:rc.101",
+                            "title": "Super Bowl LX",
+                            "percentWatched": 15,
+                        }
+                    ],
+                }
+            return {
+                "type": "recordingFolderItemList",
+                "recordingFolderItem": [
+                    {
+                        "recordingFolderItemId": "tivo:rf.100",
+                        "folderType": "series",
+                        "folderItemCount": 3,
+                        "newItems": 2,
+                        "title": "NFL Playoff",
+                    },
+                    {
+                        "recordingFolderItemId": "tivo:rf.0",
+                        "folderType": "suggestion",
+                        "folderItemCount": 942,
+                        "title": "TiVo Suggestions",
+                    },
+                ],
+            }
+
+        if req_type in ("uiNavigate", "videoPlaybackPositionSet"):
+            if body.get("offset") == 999999:
+                return {"type": "error", "code": "badArgument", "text": "Out of range"}
+            return {"type": "success"}
+
+        return {"type": "error", "code": "routingError", "text": f"Unknown {req_type}"}
+
+    return handler
+
+
+def test_mrpc_encode_decode_roundtrip() -> None:
+    """MRPC/2 frame encoding computes byte lengths (+2 for header separator) and decodes cleanly."""
+    frame = encode_mrpc_frame(
+        7,
+        "bodyConfigSearch",
+        {"bodyId": "tsn:ABC"},
+        schema=17,
+        session_id=0x1234,
+        monitor=True,
+    )
+    start_line, rest = frame.split("\r\n", 1)
+    hdr_block, body_str = rest.split("\r\n\r\n", 1)
+    parts = start_line.split(" ")
+    assert parts[0] == "MRPC/2"
+    assert int(parts[1]) == len(hdr_block.encode("utf-8")) + 4  # trailing \r\n + separator \r\n
+    assert int(parts[2]) == len(body_str.encode("utf-8"))
+
+    headers, body = decode_mrpc_frame(frame.encode("utf-8"))
+    assert headers["RpcId"] == "7"
+    assert headers["ResponseCount"] == "multiple"
+    assert headers["BodyId"] == "tsn:ABC"
+    assert body == {"bodyId": "tsn:ABC", "type": "bodyConfigSearch"}
+
+
+def test_decode_mrpc_invalid_json_raises() -> None:
+    """Malformed JSON in an MRPC/2 frame raises TivoMindConnectionError."""
+    with pytest.raises(TivoMindConnectionError):
+        decode_mrpc_frame("MRPC/2 10 4\r\nRpcId: 1\r\n\r\n{bad")
+
+
+def test_mind_state_helpers() -> None:
+    """MindState computes disk percentage, foreground tuner, and current program."""
+    empty = MindState()
+    assert empty.disk_usage_percent is None
+    assert empty.foreground_tuner is None
+    assert empty.current_program is None
+
+    live_prog = MindProgram(title="Live News", channel="7.1", call_sign="KTBCDT")
+    bg_prog = MindProgram(title="Movie", channel="7.2", call_sign="KTBCDT2")
+    rec = MindRecording(
+        recording_id="tivo:rc.1",
+        title="Recorded Show",
+        subtitle="Pilot",
+        channel="36.1",
+        duration=3600,
+    )
+
+    state = MindState(
+        connected=True,
+        disk_used_kb=267909120,
+        disk_size_kb=1922744016,
+        playback_type="liveCache",
+        playing_channel="7.2",
+        tuners=(
+            MindTunerState("background", "7.2", "KTBCDT2", bg_prog),
+            MindTunerState("foreground", "7.1", "KTBCDT", live_prog),
+        ),
+    )
+    assert state.disk_usage_percent == 13.9
+    assert state.foreground_tuner is not None
+    assert state.foreground_tuner.channel == "7.1"
+    assert state.current_program == bg_prog
+
+    # Recording playback overrides tuner offer
+    rec_state = MindState(
+        playback_type="recording",
+        playing_recording_id="tivo:rc.1",
+        playing_recording=rec,
+    )
+    assert rec_state.current_program is not None
+    assert rec_state.current_program.title == "Recorded Show"
+    assert rec_state.current_program.subtitle == "Pilot"
+
+
+async def test_validate_mind_connection_success_and_schema_fallback() -> None:
+    """validate_mind_connection returns bodyId and falls back to schema 14 when 17 is rejected."""
+    ws = FakeWebSocket(_default_rpc_handler(reject_schema_17=True))
+    session = FakeSession([ws])
+
+    body_id = await validate_mind_connection(session, "192.168.42.83", "1234567890")
+    assert body_id == "tsn:7460000000000A0"
+    cfg_calls = [h for h, _ in ws.sent if h["RequestType"] == "bodyConfigSearch"]
+    assert [c["SchemaVersion"] for c in cfg_calls] == ["17", str(MIND_SCHEMA_FALLBACK)]
+
+
+async def test_validate_mind_connection_errors() -> None:
+    """validate_mind_connection maps bad MAK to AuthError and WS failure to ConnectionError."""
+    with pytest.raises(TivoMindAuthError):
+        await validate_mind_connection(FakeSession([]), "192.168.42.83", "   ")
+
+    ws_bad = FakeWebSocket(_default_rpc_handler(mak="9999999999"))
+    with pytest.raises(TivoMindAuthError):
+        await validate_mind_connection(FakeSession([ws_bad]), "192.168.42.83", "1234567890")
+
+    session_err = FakeSession([aiohttp.ClientConnectionError("refused")])
+    with pytest.raises(TivoMindConnectionError):
+        await validate_mind_connection(session_err, "192.168.42.83", "1234567890")
+
+
+async def test_mind_client_push_monitors_and_queries(caplog: pytest.LogCaptureFixture) -> None:
+    """TivoMindClient subscribes to all 4 monitors, handles pushes, and runs on-demand queries."""
+    caplog.set_level(logging.DEBUG)
+    ws = FakeWebSocket(
+        _default_rpc_handler(
+            scheduled=[
+                {
+                    "recordingId": "tivo:rc.99",
+                    "title": "Upcoming Show",
+                    "channel": {"channelNumber": "36-1", "callSign": "KXANDT"},
+                    "actualStartTime": "2026-12-02 18:00:00",
+                    "state": "scheduled",
+                }
+            ]
+        )
+    )
+    session = FakeSession([ws])
+    updates: list[MindState] = []
+
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        on_state_change=updates.append,
+        periodic_refresh_interval=0,
+        playback_notify_interval=60.0,
+    )
+    await client.start()
+
+    # Wait until initial monitors + scheduled refresh complete
+    for _ in range(50):
+        if client.connected and client.state.scheduled:
+            break
+        await asyncio.sleep(0.01)
+
+    assert client.connected is True
+    assert client.state.body_id == "tsn:7460000000000A0"
+    assert client.state.disk_usage_percent == 25.0
+    assert client.state.playback_type == "liveCache"
+    assert client.state.current_program is not None
+    assert client.state.current_program.title == "Good Day Austin"
+    assert len(client.state.scheduled) == 1
+    assert client.state.scheduled[0].channel == "36.1"
+
+    # Never log the MAK
+    assert "1234567890" not in caplog.text
+
+    monitor_ids = ws.monitor_rpc_ids  # type: ignore[attr-defined]
+
+    # Push recording playback -> auto-resolves recordingSearch metadata
+    ws.push_response(
+        monitor_ids["whatsOnSearch"],
+        {
+            "type": "whatsOnList",
+            "whatsOn": [
+                {
+                    "playbackType": "recording",
+                    "recordingId": "tivo:rc.42",
+                    "channelIdentifier": {"channelNumber": "31-3"},
+                }
+            ],
+        },
+        is_final=False,
+    )
+    for _ in range(50):
+        if client.state.playing_recording is not None:
+            break
+        await asyncio.sleep(0.01)
+    assert client.state.playing_recording is not None
+    assert client.state.playing_recording.title == "Community"
+    assert client.state.current_program is not None
+    assert client.state.current_program.subtitle == "Intermediate Documentary Filmmaking"
+
+    # Playback coalescing: steady 1x tick suppressed; speed=0 notifies immediately
+    before_count = len(updates)
+    ws.push_response(
+        monitor_ids["videoPlaybackInfoEventRegister"],
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": "0",
+            "end": "1800000",
+            "position": "1801000",
+            "speed": 100,
+        },
+        is_final=False,
+    )
+    await asyncio.sleep(0.02)
+    assert len(updates) == before_count  # coalesced!
+
+    ws.push_response(
+        monitor_ids["videoPlaybackInfoEventRegister"],
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": "0",
+            "end": "1800000",
+            "position": "1801000",
+            "speed": 0,
+        },
+        is_final=False,
+    )
+    await asyncio.sleep(0.02)
+    assert len(updates) == before_count + 1
+    assert isinstance(client.state.playback, MindPlaybackInfo)
+    assert client.state.playback.speed == 0
+
+    # Push active recording start -> updates in_progress
+    ws.push_response(
+        monitor_ids["recordingSearch"],
+        {
+            "type": "recordingList",
+            "recording": [
+                {
+                    "recordingId": "tivo:rc.55",
+                    "title": "Live Recording",
+                    "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                    "state": "inProgress",
+                }
+            ],
+        },
+        is_final=False,
+    )
+    for _ in range(50):
+        if client.state.in_progress:
+            break
+        await asyncio.sleep(0.01)
+    assert len(client.state.in_progress) == 1
+    assert client.state.in_progress[0].title == "Live Recording"
+
+    # On-demand queries & mutations
+    channels = await client.async_get_channels()
+    assert len(channels) == 1  # hidden & invalid filtered out
+    assert channels[0].channel == "7.1"
+    assert channels[0].is_favorite is True
+
+    grid = await client.async_get_grid_now(anchor_channel="7.1")
+    assert len(grid) == 1
+    assert grid[0][0].channel == "7.1"
+    assert grid[0][1] is not None
+    assert grid[0][1].title == "Good Day Austin"
+
+    root_items = await client.async_get_folder_items()
+    assert len(root_items) == 2
+    assert root_items[0].is_folder is True
+    assert root_items[1].is_suggestion is True
+
+    sub_items = await client.async_get_folder_items(parent_folder_id="tivo:rf.100")
+    assert len(sub_items) == 1
+    assert sub_items[0].child_recording_id == "tivo:rc.101"
+
+    await client.async_play_recording("tivo:rc.101")
+    await client.async_seek(120000)
+
+    with pytest.raises(TivoMindCommandError) as exc_info:
+        await client.async_seek(999999)
+    assert exc_info.value.code == "badArgument"
+
+    await client.stop()
+    assert client.connected is False
+
+
+async def test_mind_client_reconnects_and_stops_on_auth_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Transient disconnect reconnects and logs recovery; auth failure halts loop."""
+    caplog.set_level(logging.INFO)
+    ws1 = FakeWebSocket(_default_rpc_handler())
+    ws2 = FakeWebSocket(_default_rpc_handler())
+    session = FakeSession([aiohttp.ClientConnectionError("down"), ws1, ws2])
+
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        reconnect_max_delay=0.02,
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+
+    for _ in range(100):
+        if client.connected:
+            break
+        await asyncio.sleep(0.01)
+    assert client.connected is True
+    assert "unavailable" in caplog.text.lower()
+    assert "reconnected" in caplog.text.lower()
+
+    # Drop ws1 -> should reconnect on ws2
+    ws1.push_close()
+    for _ in range(100):
+        if len(session.connect_calls) >= 3 and client.connected:
+            break
+        await asyncio.sleep(0.01)
+    assert client.connected is True
+    await client.stop()
+
+    # Auth failure should halt without spinning forever
+    ws_bad = FakeWebSocket(_default_rpc_handler(mak="9999999999"))
+    bad_session = FakeSession([ws_bad])
+    bad_client = TivoMindClient(
+        bad_session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0,
+    )
+    await bad_client.start()
+    for _ in range(50):
+        if bad_client._runner_task is not None and bad_client._runner_task.done():
+            break
+        await asyncio.sleep(0.01)
+    assert bad_client.connected is False
+    assert len(bad_session.connect_calls) == 1
+    await bad_client.stop()

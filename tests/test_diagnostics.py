@@ -6,10 +6,17 @@ from homeassistant.components.diagnostics import REDACTED
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 
-from custom_components.tivo.const import CONF_MODEL, CONF_SW_VERSION, CONF_TSN
+from custom_components.tivo.const import CONF_MAK, CONF_MODEL, CONF_SW_VERSION, CONF_TSN
 from custom_components.tivo.diagnostics import async_get_config_entry_diagnostics
 
-from .conftest import MOCK_HOST, MOCK_MODEL, MOCK_PORT, MOCK_SW_VERSION, MOCK_TSN
+from .conftest import (
+    MOCK_HOST,
+    MOCK_MAK,
+    MOCK_MODEL,
+    MOCK_PORT,
+    MOCK_SW_VERSION,
+    MOCK_TSN,
+)
 
 
 async def test_diagnostics_redacts_sensitive_fields(
@@ -36,3 +43,23 @@ async def test_diagnostics_redacts_sensitive_fields(
     serialized = str(result)
     assert MOCK_HOST not in serialized
     assert MOCK_TSN not in serialized
+    assert result["mind_state"] is None
+
+
+async def test_diagnostics_redacts_mak_and_mind_body_id(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Diagnostics redact MAK and Mind body_id while keeping Mind enrichment state."""
+    entry, _client, _mind_client = setup_integration_with_mak
+
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert result["entry"]["data"][CONF_MAK] == REDACTED
+    assert result["mind_state"]["connected"] is True
+    assert result["mind_state"]["body_id"] == REDACTED
+    assert result["mind_state"]["playback_type"] == "liveCache"
+
+    serialized = str(result)
+    assert MOCK_MAK not in serialized
+    assert MOCK_TSN not in serialized
+    assert MOCK_HOST not in serialized

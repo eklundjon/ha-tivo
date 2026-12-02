@@ -17,11 +17,15 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, Platform
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -32,6 +36,7 @@ from .const import (
     CONF_FAVORITE_LOGO,
     CONF_FAVORITE_NAME,
     CONF_FAVORITES,
+    CONF_MAK,
     CONF_MODEL,
     CONF_SW_VERSION,
     CONF_TSN,
@@ -47,10 +52,19 @@ from .favorites import (
     parse_favorites,
     validate_logo,
 )
+from .mind_client import (
+    MindChannel,
+    TivoMindAuthError,
+    TivoMindClient,
+    TivoMindConnectionError,
+    TivoMindError,
+    validate_mind_connection,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 _PORT_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
+_MAK_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
 def _user_schema(
@@ -58,6 +72,7 @@ def _user_schema(
     host: str = "",
     port: int = DEFAULT_PORT,
     name: str = DEFAULT_NAME,
+    mak: str = "",
 ) -> vol.Schema:
     """Build the manual setup / reconfigure form schema."""
     return vol.Schema(
@@ -65,6 +80,7 @@ def _user_schema(
             vol.Required(CONF_HOST, default=host): str,
             vol.Optional(CONF_PORT, default=port): _PORT_VALIDATOR,
             vol.Optional(CONF_NAME, default=name): str,
+            vol.Optional(CONF_MAK, description={"suggested_value": mak}): _MAK_SELECTOR,
         }
     )
 
@@ -110,6 +126,21 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             return {"base": "unknown"}
         return {}
 
+    async def _async_validate_mak(self, host: str, mak: str) -> dict[str, str]:
+        """Probe port 1502 Mind WebSocket with the optional MAK."""
+        if not mak:
+            return {}
+        try:
+            await validate_mind_connection(async_get_clientsession(self.hass), host, mak)
+        except TivoMindAuthError:
+            return {CONF_MAK: "invalid_mak"}
+        except TivoMindConnectionError:
+            return {CONF_MAK: "mind_cannot_connect"}
+        except Exception:
+            _LOGGER.exception("Unexpected error validating Mind WS at %s", host)
+            return {"base": "unknown"}
+        return {}
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -120,20 +151,26 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             host = user_input[CONF_HOST].strip()
             port = int(user_input.get(CONF_PORT, DEFAULT_PORT))
             name = user_input.get(CONF_NAME, "").strip() or DEFAULT_NAME
+            mak = str(user_input.get(CONF_MAK, "")).strip()
 
             self._async_abort_entries_match({CONF_HOST: host, CONF_PORT: port})
             errors = await self._async_validate_endpoint(host, port)
+            if not errors and mak:
+                errors = await self._async_validate_mak(host, mak)
             if not errors:
                 await self.async_set_unique_id(_endpoint_unique_id(host, port))
                 self._abort_if_unique_id_configured()
+                entry_data: dict[str, Any] = {CONF_HOST: host, CONF_PORT: port}
+                if mak:
+                    entry_data[CONF_MAK] = mak
                 return self.async_create_entry(
                     title=name,
-                    data={CONF_HOST: host, CONF_PORT: port},
+                    data=entry_data,
                 )
 
             return self.async_show_form(
                 step_id="user",
-                data_schema=_user_schema(host=host, port=port, name=name),
+                data_schema=_user_schema(host=host, port=port, name=name, mak=mak),
                 errors=errors,
             )
 
@@ -186,21 +223,34 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm adding a Zeroconf-discovered TiVo."""
         errors: dict[str, str] = {}
-        data: dict[str, Any] = self._discovered["data"]
+        data: dict[str, Any] = dict(self._discovered["data"])
         default_name: str = self._discovered["name"]
         host: str = data[CONF_HOST]
         port: int = data[CONF_PORT]
+        mak = ""
 
         if user_input is not None:
             name = user_input.get(CONF_NAME, "").strip() or default_name
+            mak = str(user_input.get(CONF_MAK, "")).strip()
             errors = await self._async_validate_endpoint(host, port)
+            if not errors and mak:
+                errors = await self._async_validate_mak(host, mak)
             if not errors:
+                if mak:
+                    data[CONF_MAK] = mak
                 return self.async_create_entry(title=name, data=data)
             default_name = name
 
         return self.async_show_form(
             step_id="zeroconf_confirm",
-            data_schema=vol.Schema({vol.Optional(CONF_NAME, default=default_name): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_NAME, default=default_name): str,
+                    vol.Optional(
+                        CONF_MAK, description={"suggested_value": mak}
+                    ): _MAK_SELECTOR,
+                }
+            ),
             description_placeholders={
                 "name": default_name,
                 "host": host,
@@ -213,17 +263,19 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Update host, port, or name without losing favorites or entity history."""
+        """Update host, port, name, or MAK without losing favorites or history."""
         entry = self._get_reconfigure_entry()
         current_host: str = entry.data[CONF_HOST]
         current_port: int = entry.data.get(CONF_PORT, DEFAULT_PORT)
         current_name: str = entry.title
+        current_mak: str = str(entry.data.get(CONF_MAK, ""))
         errors: dict[str, str] = {}
 
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             port = int(user_input.get(CONF_PORT, DEFAULT_PORT))
             name = user_input.get(CONF_NAME, "").strip() or current_name
+            mak = str(user_input.get(CONF_MAK, "")).strip()
 
             for other in self._async_current_entries():
                 if (
@@ -243,23 +295,36 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             if not (same_endpoint and already_connected):
                 errors = await self._async_validate_endpoint(host, port)
 
+            if not errors and mak:
+                errors = await self._async_validate_mak(host, mak)
+
             if not errors:
+                new_data = dict(entry.data)
+                new_data[CONF_HOST] = host
+                new_data[CONF_PORT] = port
+                if mak:
+                    new_data[CONF_MAK] = mak
+                else:
+                    new_data.pop(CONF_MAK, None)
                 return self.async_update_reload_and_abort(
                     entry,
                     title=name,
-                    data_updates={CONF_HOST: host, CONF_PORT: port},
+                    data=new_data,
                 )
 
             return self.async_show_form(
                 step_id="reconfigure",
-                data_schema=_user_schema(host=host, port=port, name=name),
+                data_schema=_user_schema(host=host, port=port, name=name, mak=mak),
                 errors=errors,
             )
 
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=_user_schema(
-                host=current_host, port=current_port, name=current_name
+                host=current_host,
+                port=current_port,
+                name=current_name,
+                mak=current_mak,
             ),
             errors=errors,
         )
@@ -316,6 +381,14 @@ class TivoOptionsFlow(OptionsFlow):
     def __init__(self) -> None:
         self._favorites: list[Favorite] | None = None
         self._editing_id: str | None = None
+        self._importable_channels: dict[str, MindChannel] = {}
+
+    def _mind_client(self) -> TivoMindClient | None:
+        """Return the connected Mind WS client if available on this entry."""
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return None
+        mind = self.config_entry.runtime_data.mind_client
+        return mind if mind is not None and mind.connected else None
 
     def _load_favorites(self) -> list[Favorite]:
         """Return the mutable working list of favorites for this flow session."""
@@ -341,12 +414,93 @@ class TivoOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Show the favorites management menu, or jump straight to add when empty."""
         favorites = self._load_favorites()
-        if not favorites:
+        has_mind = self._mind_client() is not None
+        if not favorites and not has_mind:
             return await self.async_step_add_favorite()
+
+        menu_options: list[str] = []
+        if has_mind:
+            menu_options.append("import_channels")
+        menu_options.append("add_favorite")
+        if favorites:
+            menu_options.extend(["edit_favorite", "remove_favorite"])
+
         return self.async_show_menu(
             step_id="init",
-            menu_options=["add_favorite", "edit_favorite", "remove_favorite"],
+            menu_options=menu_options,
             description_placeholders={"count": str(len(favorites))},
+        )
+
+    async def async_step_import_channels(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Import one or more received channels discovered via Mind WS channelSearch."""
+        favorites = self._load_favorites()
+        mind = self._mind_client()
+        if mind is None:
+            return self.async_abort(reason="mind_unavailable")
+
+        if user_input is not None:
+            selected = user_input.get("channels", [])
+            existing = {f.channel for f in favorites}
+            for ch_num in selected:
+                ch = self._importable_channels.get(str(ch_num))
+                if ch is None or ch.channel in existing:
+                    continue
+                favorites.append(
+                    Favorite(
+                        id=uuid4().hex,
+                        name=ch.call_sign,
+                        channel=ch.channel,
+                        logo="",
+                    )
+                )
+                existing.add(ch.channel)
+            return self._save_favorites(favorites)
+
+        try:
+            channels = await mind.async_get_channels()
+        except TivoMindError:
+            return self.async_abort(reason="mind_unavailable")
+
+        digital = [c for c in channels if c.is_digital] or channels
+        existing = {f.channel for f in favorites}
+        available = [c for c in digital if c.channel not in existing]
+        if not available:
+            return self.async_abort(reason="no_new_channels")
+
+        def _ch_key(ch: MindChannel) -> tuple[int, int, int, str]:
+            parts = ch.channel.split(".", 1)
+            maj = int(parts[0]) if parts[0].isdigit() else 999999
+            minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+            return (0 if ch.is_favorite else 1, maj, minor, ch.channel)
+
+        available.sort(key=_ch_key)
+        self._importable_channels = {ch.channel: ch for ch in available}
+        options = [
+            SelectOptionDict(
+                value=ch.channel,
+                label=(
+                    f"{ch.channel} - {ch.call_sign} ({ch.affiliate})"
+                    if ch.affiliate
+                    else f"{ch.channel} - {ch.call_sign}"
+                ),
+            )
+            for ch in available
+        ]
+        return self.async_show_form(
+            step_id="import_channels",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("channels", default=[]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options,
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
         )
 
     async def async_step_add_favorite(

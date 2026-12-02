@@ -7,7 +7,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_MODEL, CONF_SW_VERSION, CONF_TSN, DOMAIN
-from .coordinator import TivoCoordinator
+from .coordinator import TivoCoordinator, TivoMindCoordinator
 
 
 def device_identifier(entry: ConfigEntry) -> str:
@@ -40,4 +40,20 @@ class TivoEntity(CoordinatorEntity[TivoCoordinator]):
     @property
     def available(self) -> bool:
         """Return True while the persistent port-31339 session is connected."""
+        return self.coordinator.data.connected
+
+
+class TivoMindEntity(CoordinatorEntity[TivoMindCoordinator]):
+    """Base entity driven by the optional port-1502 Mind WebSocket coordinator."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: TivoMindCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._entry = entry
+        self._attr_device_info = build_device_info(entry)
+
+    @property
+    def available(self) -> bool:
+        """Return True while the Mind WebSocket session is connected."""
         return self.coordinator.data.connected

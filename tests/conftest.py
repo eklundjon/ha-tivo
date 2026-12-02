@@ -12,19 +12,30 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 # Make custom_components importable from the repo root.
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from datetime import UTC, datetime
+
 from custom_components.tivo.client import TivoState
 from custom_components.tivo.const import (
+    CONF_MAK,
     CONF_MODEL,
     CONF_SW_VERSION,
     CONF_TSN,
+    DEFAULT_MIND_PORT,
     DEFAULT_PORT,
     DOMAIN,
+)
+from custom_components.tivo.mind_client import (
+    MindPlaybackInfo,
+    MindProgram,
+    MindState,
+    MindTunerState,
 )
 
 MOCK_HOST = "192.168.42.83"
 MOCK_PORT = DEFAULT_PORT
 MOCK_NAME = "Hypnotoad"
 MOCK_TSN = "7460000000000A0"
+MOCK_MAK = "1234567890"
 MOCK_MODEL = "Series 4 (Premiere)"
 MOCK_SW_VERSION = "20.7.4d.RC15-746-2-746"
 
@@ -105,3 +116,96 @@ async def setup_integration(hass, config_entry, mock_tivo_client):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
         yield config_entry, mock_tivo_client
+
+
+@pytest.fixture
+def mock_mind_client():
+    """Return a MagicMock standing in for TivoMindClient."""
+    client = MagicMock()
+    client.host = MOCK_HOST
+    client.port = DEFAULT_MIND_PORT
+    client.state = MindState(
+        connected=True,
+        body_id=f"tsn:{MOCK_TSN}",
+        software_version=MOCK_SW_VERSION,
+        disk_used_kb=267909120,
+        disk_size_kb=1922744016,
+        playback_type="liveCache",
+        playing_channel="7.1",
+        tuners=(
+            MindTunerState(
+                tuner_id="foreground",
+                channel="7.1",
+                call_sign="KTBCDT",
+                program=MindProgram(
+                    title="Good Day Austin",
+                    description="Local morning news",
+                    duration=3600,
+                    channel="7.1",
+                    call_sign="KTBCDT",
+                ),
+            ),
+            MindTunerState(
+                tuner_id="background",
+                channel="7.2",
+                call_sign="KTBCDT2",
+                program=MindProgram(
+                    title="Classic Movie",
+                    duration=7200,
+                    channel="7.2",
+                    call_sign="KTBCDT2",
+                ),
+            ),
+        ),
+        playback=MindPlaybackInfo(
+            begin_ms=0,
+            end_ms=1800000,
+            position_ms=1800000,
+            speed=100,
+            updated_at=datetime(2026, 12, 2, 14, 30, 0, tzinfo=UTC),
+        ),
+    )
+    client.connected = True
+    client.start = AsyncMock()
+    client.stop = AsyncMock()
+    client.async_get_channels = AsyncMock(return_value=[])
+    client.async_get_grid_now = AsyncMock(return_value=[])
+    client.async_get_folder_items = AsyncMock(return_value=[])
+    client.async_play_recording = AsyncMock()
+    client.async_seek = AsyncMock()
+    client.async_refresh_periodic = AsyncMock()
+    client._callback = None
+
+    def _set_callback(cb):
+        client._callback = cb
+
+    client.set_state_callback = MagicMock(side_effect=_set_callback)
+    return client
+
+
+@pytest.fixture
+def config_entry_with_mak(hass) -> MockConfigEntry:
+    """Return a MockConfigEntry configured with an optional MAK."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=MOCK_NAME,
+        data={**MOCK_ENTRY_DATA, CONF_MAK: MOCK_MAK},
+        options={},
+        unique_id=MOCK_TSN,
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.fixture
+async def setup_integration_with_mak(
+    hass, config_entry_with_mak, mock_tivo_client, mock_mind_client
+):
+    """Set up the TiVo integration with both TivoClient and TivoMindClient patched."""
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        assert await hass.config_entries.async_setup(config_entry_with_mak.entry_id)
+        await hass.async_block_till_done()
+        yield config_entry_with_mak, mock_tivo_client, mock_mind_client

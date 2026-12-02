@@ -13,13 +13,23 @@ from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_integration
 
 from .card_resources import async_register_card_resources, async_remove_card_resources
 from .client import TivoBusyError, TivoClient, TivoConnectionError
-from .const import CONF_MODEL, CONF_SW_VERSION, CONF_TSN, DEFAULT_PORT, DOMAIN, PLATFORMS
-from .coordinator import TivoCoordinator
+from .const import (
+    CONF_MAK,
+    CONF_MODEL,
+    CONF_SW_VERSION,
+    CONF_TSN,
+    DEFAULT_PORT,
+    DOMAIN,
+    PLATFORMS,
+)
+from .coordinator import TivoCoordinator, TivoMindCoordinator
 from .entity import device_identifier
+from .mind_client import TivoMindClient
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -34,6 +44,8 @@ class TivoRuntimeData:
 
     client: TivoClient
     coordinator: TivoCoordinator
+    mind_client: TivoMindClient | None = None
+    mind_coordinator: TivoMindCoordinator | None = None
 
 
 type TivoConfigEntry = ConfigEntry[TivoRuntimeData]
@@ -78,6 +90,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     coordinator = TivoCoordinator(hass, entry, client)
     client.set_state_callback(coordinator.handle_state_update)
 
+    mind_client: TivoMindClient | None = None
+    mind_coordinator: TivoMindCoordinator | None = None
+    mak = str(entry.data.get(CONF_MAK, "")).strip()
+    if mak:
+        mind_client = TivoMindClient(async_get_clientsession(hass), host, mak)
+        mind_coordinator = TivoMindCoordinator(hass, entry, mind_client)
+        mind_client.set_state_callback(mind_coordinator.handle_state_update)
+        await mind_client.start()
+
     dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, device_identifier(entry))},
@@ -89,6 +110,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     )
 
     async def _async_stop(_event: Event) -> None:
+        if mind_client is not None:
+            await mind_client.stop()
         await client.stop()
 
     entry.async_on_unload(
@@ -96,7 +119,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     )
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
-    entry.runtime_data = TivoRuntimeData(client=client, coordinator=coordinator)
+    entry.runtime_data = TivoRuntimeData(
+        client=client,
+        coordinator=coordinator,
+        mind_client=mind_client,
+        mind_coordinator=mind_coordinator,
+    )
 
     if PLATFORMS:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -117,6 +145,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> boo
         else True
     )
     if unload_ok:
+        if entry.runtime_data.mind_client is not None:
+            await entry.runtime_data.mind_client.stop()
         await entry.runtime_data.client.stop()
     return unload_ok
 

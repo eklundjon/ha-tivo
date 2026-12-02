@@ -8,34 +8,46 @@
         "data": {
           "host": "Host",
           "port": "Port",
-          "name": "Name"
+          "name": "Name",
+          "mak": "Media Access Key (optional)"
         },
         "data_description": {
           "host": "IP address or hostname of the TiVo DVR.",
           "port": "TCP Network Remote Control port (default 31339).",
-          "name": "Display name for the device in Home Assistant."
+          "name": "Display name for the device in Home Assistant.",
+          "mak": "10-digit MAK (Settings & Messages -> Account & System Information -> Media Access Key). Enables live guide metadata, playback state/seeking, My Shows browsing, and DVR sensors over port 1502."
         }
       },
       "zeroconf_confirm": {
         "title": "Add discovered TiVo",
         "description": "Found {model} ({name}) at {host}:{port}.",
         "data": {
-          "name": "Name"
+          "name": "Name",
+          "mak": "Media Access Key (optional)"
+        },
+        "data_description": {
+          "mak": "10-digit MAK. Enables live guide metadata, playback state/seeking, My Shows browsing, and DVR sensors over port 1502."
         }
       },
       "reconfigure": {
         "title": "Reconfigure TiVo",
-        "description": "Update the connection address or name for this TiVo DVR.",
+        "description": "Update the connection address, name, or optional Media Access Key for this TiVo DVR.",
         "data": {
           "host": "Host",
           "port": "Port",
-          "name": "Name"
+          "name": "Name",
+          "mak": "Media Access Key (optional)"
+        },
+        "data_description": {
+          "mak": "10-digit MAK for port-1502 Mind WebSocket enrichment. Leave blank to disable."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not connect to port 31339. Confirm the IP address and that Network Remote Control is enabled on the TiVo.",
       "device_busy": "The TiVo closed the connection immediately. Another app or integration is probably holding its single port-31339 connection.",
+      "invalid_mak": "The TiVo rejected this Media Access Key on port 1502.",
+      "mind_cannot_connect": "Could not connect to the TiVo Mind WebSocket on port 1502. Leave the MAK blank to use port 31339 only.",
       "unknown": "Unexpected error while connecting to the TiVo."
     },
     "abort": {
@@ -49,9 +61,17 @@
         "title": "Manage TiVo favorites",
         "description": "{count} favorite channel(s) configured. Each favorite creates a button entity on the TiVo device.",
         "menu_options": {
+          "import_channels": "Import channels from TiVo",
           "add_favorite": "Add favorite channel",
           "edit_favorite": "Edit favorite channel",
           "remove_favorite": "Remove favorite channels"
+        }
+      },
+      "import_channels": {
+        "title": "Import channels from TiVo",
+        "description": "Select received channels from your TiVo lineup to add as favorite buttons. You can edit their names or add logos afterward.",
+        "data": {
+          "channels": "Channels"
         }
       },
       "add_favorite": {
@@ -97,6 +117,10 @@
       "empty_name": "Enter a name for this favorite.",
       "invalid_channel": "Enter a valid channel number, e.g. 7.1 or 613.",
       "invalid_logo": "Enter an http(s) URL, a /local/... path, or leave blank."
+    },
+    "abort": {
+      "mind_unavailable": "TiVo Mind WebSocket (port 1502) is not connected right now.",
+      "no_new_channels": "All received TiVo channels are already in your favorites."
     }
   },
   "entity": {
@@ -108,6 +132,15 @@
     "sensor": {
       "channel": {
         "name": "Channel"
+      },
+      "disk_usage": {
+        "name": "Disk usage"
+      },
+      "active_recordings": {
+        "name": "Active recordings"
+      },
+      "scheduled_recordings": {
+        "name": "Scheduled recordings"
       }
     }
   },
@@ -131,7 +164,10 @@
       "message": "Unknown TiVo screen '{source}'"
     },
     "unsupported_media_type": {
-      "message": "Unsupported media type '{media_type}'; TiVo supports 'channel'"
+      "message": "Unsupported media type '{media_type}'; TiVo supports 'channel' and 'video'"
+    },
+    "mind_unavailable": {
+      "message": "TiVo Mind WebSocket (port 1502) is not configured or unavailable"
     }
   }
 }

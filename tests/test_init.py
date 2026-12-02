@@ -97,3 +97,25 @@ async def test_setup_entry_busy_error_retries(
         == "TiVo at 192.168.42.83:31339 closed the connection immediately; "
         "another client may be connected"
     )
+
+
+async def test_setup_and_unload_with_mak_mind_client(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """When MAK is configured, Mind client/coordinator start, push, and stop on unload."""
+    entry, client, mind_client = setup_integration_with_mak
+
+    assert entry.runtime_data.mind_client is mind_client
+    assert entry.runtime_data.mind_coordinator is not None
+    mind_client.start.assert_awaited_once()
+    assert entry.runtime_data.mind_coordinator.data.connected is True
+
+    # Stop event closes both clients cleanly.
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    mind_client.stop.assert_awaited_once()
+    client.stop.assert_awaited_once()
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert mind_client.stop.await_count == 2

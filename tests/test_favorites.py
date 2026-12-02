@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from homeassistant.const import CONF_NAME, Platform
 from homeassistant.core import HomeAssistant
@@ -15,6 +17,7 @@ from custom_components.tivo.favorites import (
     parse_favorites,
     validate_logo,
 )
+from custom_components.tivo.mind_client import MindChannel, TivoMindConnectionError
 
 from .conftest import MOCK_TSN
 
@@ -233,3 +236,58 @@ async def test_options_remove_favorites_cleans_entity_registry(
     assert entry.options[CONF_FAVORITES] == [{"id": "fav2", "name": "WGN", "channel": "9.1"}]
     assert ent_reg.async_get(btn1.entity_id) is None
     assert ent_reg.async_get(btn2.entity_id) is not None
+
+
+async def test_options_import_channels_from_mind_ws(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """When Mind WS is connected, Options offers importing received OTA channels."""
+    entry, _client, mind_client = setup_integration_with_mak
+    mind_client.async_get_channels = AsyncMock(
+        return_value=[
+            MindChannel("7.1", "7-1", "KTBCDT", affiliate="Fox Affiliate", is_favorite=True),
+            MindChannel("36.1", "36-1", "KXANDT", affiliate="NBC Affiliate"),
+            MindChannel("1", "1", "NOANLG", is_digital=False),
+        ]
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    assert "import_channels" in result["menu_options"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "import_channels"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "import_channels"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"channels": ["7.1", "36.1"]}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = parse_favorites(entry.options)
+    assert [(f.channel, f.name) for f in saved] == [
+        ("7.1", "KTBCDT"),
+        ("36.1", "KXANDT"),
+    ]
+
+    # Re-opening import when all digital channels are already configured aborts cleanly
+    result2 = await hass.config_entries.options.async_init(entry.entry_id)
+    result2 = await hass.config_entries.options.async_configure(
+        result2["flow_id"], {"next_step_id": "import_channels"}
+    )
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "no_new_channels"
+
+    # Mind WS error during channelSearch aborts cleanly
+    mind_client.async_get_channels = AsyncMock(
+        side_effect=TivoMindConnectionError("offline")
+    )
+    result3 = await hass.config_entries.options.async_init(entry.entry_id)
+    result3 = await hass.config_entries.options.async_configure(
+        result3["flow_id"], {"next_step_id": "import_channels"}
+    )
+    assert result3["type"] is FlowResultType.ABORT
+    assert result3["reason"] == "mind_unavailable"

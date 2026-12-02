@@ -11,11 +11,15 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoState
 from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
+from custom_components.tivo.mind_client import MindRecording, MindState
 
 from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
 
 CHANNEL_ENTITY_ID = "sensor.hypnotoad_channel"
 RECORDING_ENTITY_ID = "binary_sensor.hypnotoad_recording"
+DISK_ENTITY_ID = "sensor.hypnotoad_disk_usage"
+ACTIVE_REC_ENTITY_ID = "sensor.hypnotoad_active_recordings"
+SCHED_REC_ENTITY_ID = "sensor.hypnotoad_scheduled_recordings"
 
 
 async def test_channel_sensor_and_recording_binary_sensor(
@@ -125,3 +129,83 @@ async def test_sensors_unknown_before_first_ch_status(
         rec_state = hass.states.get(RECORDING_ENTITY_ID)
         assert rec_state is not None
         assert rec_state.state == STATE_UNKNOWN
+        # Without MAK, Mind-only DVR sensors are not created.
+        assert hass.states.get(DISK_ENTITY_ID) is None
+        assert hass.states.get(ACTIVE_REC_ENTITY_ID) is None
+        assert hass.states.get(SCHED_REC_ENTITY_ID) is None
+
+
+async def test_mind_dvr_sensors_and_enriched_recording_sensor(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """With MAK configured, disk/active/scheduled sensors and enriched channel/recording work."""
+    _entry, _client, mind_client = setup_integration_with_mak
+
+    # Channel sensor includes Mind WS program attributes
+    ch_state = hass.states.get(CHANNEL_ENTITY_ID)
+    assert ch_state is not None
+    assert ch_state.attributes["program_title"] == "Good Day Austin"
+    assert ch_state.attributes["call_sign"] == "KTBCDT"
+    assert ch_state.attributes["playback_type"] == "liveCache"
+    assert ch_state.attributes["playback_speed"] == 100
+
+    # Disk usage sensor
+    disk_state = hass.states.get(DISK_ENTITY_ID)
+    assert disk_state is not None
+    assert disk_state.state == "13.9"
+    assert disk_state.attributes["unit_of_measurement"] == "%"
+    assert disk_state.attributes["used_gb"] == 267.9
+    assert disk_state.attributes["total_gb"] == 1922.7
+
+    # Active & scheduled initially 0; binary sensor off
+    assert hass.states.get(ACTIVE_REC_ENTITY_ID).state == "0"
+    assert hass.states.get(SCHED_REC_ENTITY_ID).state == "0"
+    assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_OFF
+
+    # Push background-tuner recording + scheduled To-Do item -> binary_sensor turns ON!
+    mind_client._callback(
+        MindState(
+            connected=True,
+            disk_used_kb=500000000,
+            disk_size_kb=2000000000,
+            in_progress=(
+                MindRecording(
+                    recording_id="tivo:rc.1",
+                    title="Super Bowl",
+                    channel="36.1",
+                    call_sign="KXANDT",
+                    end_time="2026-12-02 22:00:00",
+                ),
+            ),
+            scheduled=(
+                MindRecording(
+                    recording_id="tivo:rc.2",
+                    title="Evening News",
+                    channel="7.1",
+                    start_time="2026-12-02 23:00:00",
+                ),
+            ),
+        )
+    )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(DISK_ENTITY_ID).state == "25.0"
+    active = hass.states.get(ACTIVE_REC_ENTITY_ID)
+    assert active.state == "1"
+    assert active.attributes["recordings"][0]["title"] == "Super Bowl"
+    assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_ON
+    assert hass.states.get(RECORDING_ENTITY_ID).attributes["active_recordings"] == [
+        "Super Bowl"
+    ]
+
+    sched = hass.states.get(SCHED_REC_ENTITY_ID)
+    assert sched.state == "1"
+    assert sched.attributes["next_title"] == "Evening News"
+    assert sched.attributes["next_channel"] == "7.1"
+
+    # Mind WS disconnect -> Mind DVR sensors go unavailable while port-31339 channel stays up
+    mind_client._callback(MindState(connected=False))
+    await hass.async_block_till_done()
+    assert hass.states.get(DISK_ENTITY_ID).state == STATE_UNAVAILABLE
+    assert hass.states.get(ACTIVE_REC_ENTITY_ID).state == STATE_UNAVAILABLE
+    assert hass.states.get(CHANNEL_ENTITY_ID).state == "7.1"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
@@ -9,8 +10,10 @@ from homeassistant.components.media_player import (
     ATTR_INPUT_SOURCE,
     ATTR_MEDIA_CONTENT_ID,
     ATTR_MEDIA_CONTENT_TYPE,
+    ATTR_MEDIA_SEEK_POSITION,
     SERVICE_PLAY_MEDIA,
     SERVICE_SELECT_SOURCE,
+    BrowseError,
     MediaPlayerEntityFeature,
     MediaPlayerState,
     MediaType,
@@ -24,6 +27,7 @@ from homeassistant.const import (
     SERVICE_MEDIA_PAUSE,
     SERVICE_MEDIA_PLAY,
     SERVICE_MEDIA_PREVIOUS_TRACK,
+    SERVICE_MEDIA_SEEK,
     STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
@@ -32,10 +36,19 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoCommandError, TivoConnectionError, TivoState
-from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
+from custom_components.tivo.const import CONF_FAVORITES, CONF_MAK, DOMAIN
 from custom_components.tivo.media_player import TivoMediaPlayerEntity
+from custom_components.tivo.mind_client import (
+    MindChannel,
+    MindFolderItem,
+    MindPlaybackInfo,
+    MindProgram,
+    MindRecording,
+    MindState,
+    TivoMindConnectionError,
+)
 
-from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
+from .conftest import MOCK_ENTRY_DATA, MOCK_MAK, MOCK_NAME, MOCK_TSN
 
 ENTITY_ID = "media_player.hypnotoad"
 
@@ -284,6 +297,7 @@ async def test_media_player_play_media_channel_and_errors(
                 blocking=True,
             )
         assert err.value.translation_key == "tune_failed"
+
         assert "CH_FAILED RECORDING News" in str(err.value)
 
         mock_tivo_client.tune_channel = AsyncMock(
@@ -301,3 +315,203 @@ async def test_media_player_play_media_channel_and_errors(
                 blocking=True,
             )
         assert err.value.translation_key == "tune_failed"
+
+
+async def test_media_player_enabled_with_mak_and_mind_enrichment(
+    hass: HomeAssistant, mock_tivo_client, mock_mind_client
+) -> None:
+    """With MAK configured, media_player is enabled by default with real state, EPG, and seek."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=MOCK_NAME,
+        data={**MOCK_ENTRY_DATA, CONF_MAK: MOCK_MAK},
+        options={
+            CONF_FAVORITES: [
+                {"id": "fav1", "name": "Fox 7", "channel": "7.1", "logo": "/local/tivo/fox7.png"}
+            ]
+        },
+        unique_id=MOCK_TSN,
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        state = hass.states.get(ENTITY_ID)
+        assert state is not None
+        assert state.state == MediaPlayerState.PLAYING
+        assert state.attributes["media_title"] == "Good Day Austin"
+        assert state.attributes["media_channel"] == "7.1"
+        assert state.attributes["media_duration"] == 1800
+        assert state.attributes["media_position"] == 1800
+        assert state.attributes["entity_picture"] == "/local/tivo/fox7.png"
+        assert state.attributes["playback_speed"] == 100
+        assert state.attributes["call_sign"] == "KTBCDT"
+        features = state.attributes["supported_features"]
+        assert features & MediaPlayerEntityFeature.SEEK
+        assert features & MediaPlayerEntityFeature.BROWSE_MEDIA
+
+        # Pause pushed via Mind WS -> PAUSED
+        mock_mind_client._callback(
+            MindState(
+                connected=True,
+                playback_type="recording",
+                playing_recording_id="tivo:rc.42",
+                playing_recording=MindRecording(
+                    recording_id="tivo:rc.42",
+                    title="Community",
+                    subtitle="Pilot",
+                    channel="31.3",
+                    duration=1800,
+                    image_url="https://example.com/community.jpg",
+                ),
+                playback=MindPlaybackInfo(
+                    begin_ms=0,
+                    end_ms=1800000,
+                    position_ms=120000,
+                    speed=0,
+                    updated_at=datetime(2026, 12, 2, 14, 35, 0, tzinfo=UTC),
+                ),
+            )
+        )
+        await hass.async_block_till_done()
+        state = hass.states.get(ENTITY_ID)
+        assert state.state == MediaPlayerState.PAUSED
+        assert state.attributes["media_content_type"] == MediaType.VIDEO
+        assert state.attributes["media_title"] == "Community - Pilot"
+        assert state.attributes["media_series_title"] == "Community"
+        assert state.attributes["source"] == "My Shows"
+        assert state.attributes["media_position"] == 120
+        assert state.attributes["entity_picture"] == "https://example.com/community.jpg"
+
+        # Menu / idle pushed via Mind WS -> IDLE with no progress bar
+        mock_mind_client._callback(MindState(connected=True, playback_type="loopset"))
+        await hass.async_block_till_done()
+        state = hass.states.get(ENTITY_ID)
+        assert state.state == MediaPlayerState.IDLE
+        assert "media_title" not in state.attributes
+        assert "media_duration" not in state.attributes
+
+        # Seek & play_media(VIDEO) call Mind WS
+        await hass.services.async_call(
+            MP_DOMAIN,
+            SERVICE_MEDIA_SEEK,
+            {ATTR_ENTITY_ID: ENTITY_ID, ATTR_MEDIA_SEEK_POSITION: 180.0},
+            blocking=True,
+        )
+        mock_mind_client.async_seek.assert_awaited_once_with(180000)
+
+        await hass.services.async_call(
+            MP_DOMAIN,
+            SERVICE_PLAY_MEDIA,
+            {
+                ATTR_ENTITY_ID: ENTITY_ID,
+                ATTR_MEDIA_CONTENT_TYPE: MediaType.VIDEO,
+                ATTR_MEDIA_CONTENT_ID: "tivo:rc.42",
+            },
+            blocking=True,
+        )
+        mock_mind_client.async_play_recording.assert_awaited_once_with("tivo:rc.42")
+
+        # Seek error -> HomeAssistantError
+        mock_mind_client.async_seek = AsyncMock(
+            side_effect=TivoMindConnectionError("offline")
+        )
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call(
+                MP_DOMAIN,
+                SERVICE_MEDIA_SEEK,
+                {ATTR_ENTITY_ID: ENTITY_ID, ATTR_MEDIA_SEEK_POSITION: 30.0},
+                blocking=True,
+            )
+
+
+async def test_media_player_browse_media(
+    hass: HomeAssistant, mock_tivo_client, mock_mind_client
+) -> None:
+    """browse_media exposes Live TV (On Now) with favorites first and My Shows folders."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=MOCK_NAME,
+        data={**MOCK_ENTRY_DATA, CONF_MAK: MOCK_MAK},
+        options={
+            CONF_FAVORITES: [
+                {"id": "fav1", "name": "NBC 36", "channel": "36.1", "logo": "/local/tivo/nbc.png"}
+            ]
+        },
+        unique_id=MOCK_TSN,
+    )
+    entry.add_to_hass(hass)
+
+    mock_mind_client.async_get_grid_now = AsyncMock(
+        return_value=[
+            (
+                MindChannel("7.1", "7-1", "KTBCDT"),
+                MindProgram(title="Good Day Austin", channel="7.1"),
+            ),
+            (
+                MindChannel("36.1", "36-1", "KXANDT"),
+                MindProgram(title="Today Show", channel="36.1"),
+            ),
+        ]
+    )
+    mock_mind_client.async_get_folder_items = AsyncMock(
+        side_effect=[
+            [
+                MindFolderItem(
+                    "tivo:rf.0",
+                    "TiVo Suggestions",
+                    folder_type="suggestion",
+                    item_count=942,
+                    is_suggestion=True,
+                ),
+                MindFolderItem("tivo:rf.100", "NFL Playoff", folder_type="series", item_count=3),
+                MindFolderItem("tivo:rf.200", "Parade", child_recording_id="tivo:rc.200"),
+            ],
+            [
+                MindFolderItem("tivo:rf.101", "Super Bowl LX", child_recording_id="tivo:rc.101"),
+            ],
+        ]
+    )
+
+    with (
+        patch("custom_components.tivo.TivoClient", return_value=mock_tivo_client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        comp = hass.data["entity_components"][MP_DOMAIN]
+        entity: TivoMediaPlayerEntity = comp.get_entity(ENTITY_ID)
+
+        root = await entity.async_browse_media()
+        assert [c.media_content_id for c in root.children] == ["live", "my_shows"]
+
+        live = await entity.async_browse_media("live", "live")
+        # Configured favorite 36.1 is sorted ahead of non-favorite 7.1
+        assert [c.media_content_id for c in live.children] == ["36.1", "7.1"]
+        assert live.children[0].title == "36.1 NBC 36 - Today Show"
+        assert live.children[0].thumbnail == "/local/tivo/nbc.png"
+        assert live.children[1].title == "7.1 KTBCDT - Good Day Austin"
+
+        shows = await entity.async_browse_media("my_shows", "my_shows")
+        # Suggestions sorted last
+        assert [c.media_content_id for c in shows.children] == [
+            "tivo:rf.100",
+            "tivo:rc.200",
+            "tivo:rf.0",
+        ]
+        assert shows.children[0].can_expand is True
+        assert shows.children[1].can_play is True
+
+        folder = await entity.async_browse_media("folder", "tivo:rf.100")
+        assert len(folder.children) == 1
+        assert folder.children[0].media_content_id == "tivo:rc.101"
+        assert folder.children[0].media_content_type == MediaType.VIDEO
+
+        with pytest.raises(BrowseError):
+            await entity.async_browse_media("other", "unknown_node")

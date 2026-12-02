@@ -14,14 +14,24 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoBusyError, TivoConnectionError
 from custom_components.tivo.const import (
+    CONF_MAK,
     CONF_MODEL,
     CONF_SW_VERSION,
     CONF_TSN,
     DEFAULT_PORT,
     DOMAIN,
 )
+from custom_components.tivo.mind_client import TivoMindAuthError, TivoMindConnectionError
 
-from .conftest import MOCK_HOST, MOCK_MODEL, MOCK_NAME, MOCK_PORT, MOCK_SW_VERSION, MOCK_TSN
+from .conftest import (
+    MOCK_HOST,
+    MOCK_MAK,
+    MOCK_MODEL,
+    MOCK_NAME,
+    MOCK_PORT,
+    MOCK_SW_VERSION,
+    MOCK_TSN,
+)
 
 MOCK_DISCOVERY = ZeroconfServiceInfo(
     ip_address=ip_address(MOCK_HOST),
@@ -304,3 +314,118 @@ async def test_reconfigure_collision_with_other_entry_aborts(
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+async def test_user_flow_with_mak_validation_and_errors(hass: HomeAssistant) -> None:
+    """Optional MAK validates against port 1502 and reports auth/connection errors."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+
+    for exc, expected_field, expected_err in (
+        (TivoMindAuthError("bad"), CONF_MAK, "invalid_mak"),
+        (TivoMindConnectionError("refused"), CONF_MAK, "mind_cannot_connect"),
+        (RuntimeError("boom"), "base", "unknown"),
+    ):
+        with (
+            patch(
+                "custom_components.tivo.config_flow.validate_connection",
+                new=AsyncMock(return_value=None),
+            ),
+            patch(
+                "custom_components.tivo.config_flow.validate_mind_connection",
+                new=AsyncMock(side_effect=exc),
+            ),
+        ):
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {
+                    CONF_HOST: MOCK_HOST,
+                    CONF_PORT: DEFAULT_PORT,
+                    CONF_NAME: "TiVo",
+                    CONF_MAK: MOCK_MAK,
+                },
+            )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {expected_field: expected_err}
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_HOST: MOCK_HOST,
+                CONF_PORT: DEFAULT_PORT,
+                CONF_NAME: "TiVo",
+                CONF_MAK: f" {MOCK_MAK} ",
+            },
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_MAK] == MOCK_MAK
+
+
+async def test_reconfigure_add_and_clear_mak(
+    hass: HomeAssistant, setup_integration, mock_mind_client
+) -> None:
+    """Reconfigure can add a MAK and later clear it while preserving metadata."""
+    entry, client = setup_integration
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mock_mind_client),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_HOST: MOCK_HOST,
+                CONF_PORT: MOCK_PORT,
+                CONF_NAME: MOCK_NAME,
+                CONF_MAK: MOCK_MAK,
+            },
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_MAK] == MOCK_MAK
+    assert entry.data[CONF_TSN] == MOCK_TSN
+    assert entry.runtime_data.mind_client is mock_mind_client
+
+    # Clearing MAK removes CONF_MAK from entry.data and reloads without Mind client
+    result2 = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    with patch("custom_components.tivo.TivoClient", return_value=client):
+        result2 = await hass.config_entries.flow.async_configure(
+            result2["flow_id"],
+            {
+                CONF_HOST: MOCK_HOST,
+                CONF_PORT: MOCK_PORT,
+                CONF_NAME: MOCK_NAME,
+                CONF_MAK: "",
+            },
+        )
+        await hass.async_block_till_done()
+
+    assert result2["type"] is FlowResultType.ABORT
+    assert result2["reason"] == "reconfigure_successful"
+    assert CONF_MAK not in entry.data
+    assert entry.data[CONF_TSN] == MOCK_TSN
+    assert entry.runtime_data.mind_client is None

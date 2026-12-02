@@ -1,4 +1,4 @@
-"""Push-based DataUpdateCoordinator for TiVo port-31339 state."""
+"""Push-based DataUpdateCoordinators for TiVo port-31339 and port-1502 state."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .client import TivoClient, TivoState
 from .const import DOMAIN
+from .mind_client import MindState, TivoMindClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,4 +37,29 @@ class TivoCoordinator(DataUpdateCoordinator[TivoState]):
     @callback
     def handle_state_update(self, state: TivoState) -> None:
         """Push a new TivoState snapshot to subscribed entities."""
+        self.async_set_updated_data(state)
+
+
+class TivoMindCoordinator(DataUpdateCoordinator[MindState]):
+    """Coordinator fed by Mind WebSocket (port 1502) push subscriptions."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        config_entry: ConfigEntry,
+        client: TivoMindClient,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_mind_{config_entry.entry_id}",
+            update_interval=None,
+        )
+        self.client = client
+        self.data = client.state
+
+    @callback
+    def handle_state_update(self, state: MindState) -> None:
+        """Push a new MindState snapshot to subscribed entities."""
         self.async_set_updated_data(state)
