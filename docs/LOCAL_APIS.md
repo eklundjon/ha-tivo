@@ -197,6 +197,34 @@ Requests sent with `ResponseCount: multiple` return an initial snapshot with `Is
 
 ---
 
+## Standby, power, and `uiNavigate` hazards
+
+Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `31339` and port `1502` held open while observing TV output and front-panel LEDs ("standby" = LEDs off, no video output):
+
+| Action | From | Observed result |
+|---|---|---|
+| `IRCODE STANDBY` | TiVo Central, Live TV | Enters standby immediately, no prompt |
+| `IRCODE STANDBY` | Standby | Wakes to **Live TV** (toggle) |
+| `IRCODE TIVO` | Standby | Wakes to TiVo Central |
+| `IRCODE LIVETV` | Standby | Wakes to Live TV |
+| `IRCODE LIVETV` | Live TV | **Swaps foreground/background tuners** (e.g. `7.1` → `7.3`) |
+| `IRCODE CLEAR`, `TELEPORT TIVO` | Standby | Ignored |
+| `TELEPORT LIVETV` | Standby | No `LIVETV_READY`; queued and fires on the *next* wake |
+| `SETCH` | Standby | `CH_FAILED NO_LIVE` |
+| `SETCH` | ~1 s after `IRCODE LIVETV` wake | Succeeds |
+| `uiNavigate x-tivo:classicui:standby` | Awake | Enters standby; `IRCODE TIVO` wakes normally afterward |
+| `uiNavigate x-tivo:classicui:standby` | **Standby** | Wedges network wake - `IRCODE TIVO`/`STANDBY`/`LIVETV` and `keyEventSend` all fail to wake the box (only `uiNavigate livetv` + `IRCODE TIVO`, or the physical remote, recovers it) |
+| `uiNavigate x-tivo:classicui:livetv` | Wedged standby | Reports `liveCache` while LEDs stay off (UI state changes underneath standby) |
+| `uiNavigate x-tivo:classicui:photo` | Awake (Photos app not installed) | Returns `success`, then hangs the box until a watchdog reboot |
+
+Key takeaways and guard rails:
+
+- **Standby visibility:** port `31339` stays connected and silent through standby and wake-to-Central. Port `1502` reports `whatsOn` `loopset` with zeroed playback info (`end=0, position=0, speed=0`) in standby - identical to Settings, To Do List, Season Pass, Wishlist, History, Suggestions, and Music. Waking emits `idle` (TiVo Central) or `liveCache` (Live TV), so transitions *out* of standby are observable while transitions *into* standby (e.g. via the physical remote) are not.
+- **Discrete power sequence:** `IRCODE TIVO` → wait for TiVo Central (`idle` on port `1502`, ~1.4-1.6 s, or 3 s fixed delay without a MAK) → `IRCODE STANDBY` puts the box into standby reliably from either awake or standby without blindly toggling. Never use `uiNavigate x-tivo:classicui:standby`, because calling it while the box is already in standby wedges network wake.
+- **Only navigate to verified `uiNavigate` URIs:** `uiDestinationInstanceSearch` advertises URIs for uninstalled apps, and navigating to an uninstalled destination (`x-tivo:classicui:photo`) hung the test Premiere until the hardware watchdog rebooted it (followed by a slow multi-cycle startup recovery). `showcase` and `showcasegrid` returned errors; other unverified destinations (`systeminfo`, `messages`, `troubleshooting`, `timechannel`) were not tested. Keep `ha-tivo` restricted to verified URIs (`x-tivo:classicui:playback`) and never expose an arbitrary `uiNavigate` URI service.
+
+---
+
 ## Port 443 - TiVoConnect (HTTPS XML)
 
 Verified as a comparison point; not needed for Phase 2 given port `1502`, but documented here in case an older or non-Premiere box ever lacks port `1502`.
@@ -235,4 +263,4 @@ Keeping port `31339` as the zero-auth Phase 1 core (so users without a MAK still
 - **Model coverage for port `1502`:** confirmed on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) and used by `lart2150/kmttg` on Roamio/Bolt/Edge; unclear whether older Series 4 firmware or Virgin Media boxes expose port `1502`. If a box refuses port `1502`, Phase 2 should degrade cleanly to port `31339` only (ADR-008).
 - **Idle WebSocket lifetime:** need to verify whether a long-lived port `1502` connection with active `multiple` subscriptions stays open across hours/overnight with periodic WebSocket pings, or whether TiVo reaps idle sessions and needs reconnect + re-subscribe.
 - **Direct channel tuning over Mind WS:** `keyEventSend` works for relative keys (`channelUp`, etc.), whereas port `31339` `SETCH` still handles direct atomic subchannel tuning (`7 1`) cleanly. Keeping `SETCH` on port `31339` and metadata/playback/recordings on port `1502` plays to each interface's strength.
-- **Standby detection:** `bodyConfigSearch.state` stayed `"active"` in standby, and `whatsOnSearch` reported `"loopset"` (same as some menus). Unclear whether any other Mind RPC event or field distinguishes true standby from TiVo Central.
+- **Standby detection:** confirmed on Series 4 Premiere that neither port `31339` nor port `1502` distinguishes standby from `loopset` submenus (see "Standby, power, and `uiNavigate` hazards" above). Unclear whether Roamio/Bolt/Edge firmware exposes any distinct standby indicator.
