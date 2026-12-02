@@ -122,7 +122,6 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     _attr_name = None
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_entity_registry_enabled_default = False
-    _attr_media_image_remotely_accessible = True
 
     def __init__(
         self,
@@ -253,6 +252,17 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                 return prog.image_url
         fav = self._current_favorite()
         return fav.logo or None if fav is not None else None
+
+    @property
+    def media_image_remotely_accessible(self) -> bool:
+        """Serve /local/... logos directly while proxying external artwork through HA.
+
+        TiVo Mind artwork URLs are often plain http:// (e.g. http://i.tivo.com/...),
+        which HTTPS dashboards block as mixed content unless proxied by HA. Relative
+        /local/... favorite logos are already same-origin and avoid loopback fetches.
+        """
+        url = self.media_image_url
+        return bool(url and url.startswith("/"))
 
     @property
     def media_duration(self) -> int | None:

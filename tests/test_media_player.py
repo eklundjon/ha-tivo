@@ -415,7 +415,7 @@ async def test_media_player_enabled_with_mak_and_mind_enrichment(
                     subtitle="Pilot",
                     channel="31.3",
                     duration=1800,
-                    image_url="https://example.com/community.jpg",
+                    image_url="http://i.tivo.com/community.jpg",
                 ),
                 playback=MindPlaybackInfo(
                     begin_ms=0,
@@ -434,7 +434,9 @@ async def test_media_player_enabled_with_mak_and_mind_enrichment(
         assert state.attributes["media_series_title"] == "Community"
         assert state.attributes["source"] == "My Shows"
         assert state.attributes["media_position"] == 120
-        assert state.attributes["entity_picture"] == "https://example.com/community.jpg"
+        assert state.attributes["entity_picture"].startswith(
+            f"/api/media_player_proxy/{ENTITY_ID}?"
+        )
 
         # Menu / idle pushed via Mind WS -> IDLE with no progress bar
         mock_mind_client._callback(MindState(connected=True, playback_type="loopset"))
