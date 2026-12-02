@@ -753,3 +753,64 @@ async def test_mind_client_unexpected_loop_error_reconnects(
             await client.stop()
 
     assert "Unexpected error in TiVo Mind WebSocket loop" in caplog.text
+
+
+def test_playback_event_coalescing_and_immediate_triggers() -> None:
+    """Steady 1x playback ticks are coalesced while speed changes and seeks notify immediately."""
+    client = TivoMindClient(FakeSession([]), "192.168.42.83", "1234567890")
+    assert client._playback_notify_interval == 300.0
+
+    notified: list[MindPlaybackInfo | None] = []
+    client.set_state_callback(lambda state: notified.append(state.playback))
+
+    # First playback event always notifies.
+    client._handle_playback_event(
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": 0,
+            "end": 1_800_000,
+            "position": 100_000,
+            "speed": 100,
+        }
+    )
+    assert len(notified) == 1
+
+    # Steady 1x progression 1 s later is coalesced (no recorder write).
+    client._handle_playback_event(
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": 0,
+            "end": 1_800_000,
+            "position": 101_000,
+            "speed": 100,
+        }
+    )
+    assert len(notified) == 1
+    assert client.state.playback is not None
+    assert client.state.playback.position_ms == 101_000
+
+    # Seek (> 4 s jump) notifies immediately.
+    client._handle_playback_event(
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": 0,
+            "end": 1_800_000,
+            "position": 131_000,
+            "speed": 100,
+        }
+    )
+    assert len(notified) == 2
+
+    # Pause (speed change) notifies immediately.
+    client._handle_playback_event(
+        {
+            "type": "videoPlaybackInfoEvent",
+            "begin": 0,
+            "end": 1_800_000,
+            "position": 131_000,
+            "speed": 0,
+        }
+    )
+    assert len(notified) == 3
+    assert notified[-1] is not None
+    assert notified[-1].speed == 0

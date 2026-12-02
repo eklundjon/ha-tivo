@@ -550,7 +550,7 @@ class TivoMindClient:
         reconnect_base_delay: float = 5.0,
         reconnect_max_delay: float = 120.0,
         periodic_refresh_interval: float = 300.0,
-        playback_notify_interval: float = 15.0,
+        playback_notify_interval: float = 300.0,
     ) -> None:
         self._session = session
         self._host = host
