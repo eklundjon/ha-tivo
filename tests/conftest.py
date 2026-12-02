@@ -1,0 +1,17 @@
+"""Shared fixtures for TiVo integration tests."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+# Make custom_components importable from the repo root.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Enable loading custom_components/tivo during tests."""
+    yield

@@ -1,0 +1,21 @@
+# Test dependencies for the TiVo integration.
+#
+# PHACC pins the exact Home Assistant version it was built against. CI pins a
+# specific PHACC (and thus HA) per matrix job: the 2025.4 floor in
+# .github/workflows/test.yaml, and the latest in requirements_ha_latest.txt.
+# This file leaves it unpinned, which locally pulls the latest. Recent PHACC
+# releases need Python 3.14.
+#
+#     python -m venv .venv
+#     .venv/bin/python -m pip install -r requirements_test.txt
+#     .venv/bin/python -m pytest
+#
+pytest
+pytest-asyncio
+pytest-cov
+pytest-homeassistant-custom-component
+
+# Linter - pinned so local and CI agree. CI's lint job installs this exact pin
+# by reading this file rather than repeating the version, so the two cannot
+# drift apart, and a Dependabot bump updates CI in the same PR.
+ruff==0.17.6

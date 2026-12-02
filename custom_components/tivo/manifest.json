@@ -1,0 +1,15 @@
+{
+  "domain": "tivo",
+  "name": "TiVo",
+  "codeowners": [
+    "@eklundjon"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/eklundjon/ha-tivo",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/eklundjon/ha-tivo/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

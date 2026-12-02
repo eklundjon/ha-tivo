@@ -1,0 +1,15 @@
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "BLE", "B", "ASYNC", "SIM", "RUF", "G"]
+ignore = [
+    # En dashes and arrows in comments and messages are deliberate.
+    "RUF001", "RUF002", "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Bench probes run by hand against the box: wide output tables and catch-all
+# excepts so one unexpected reply doesn't abort a capture.
+"scripts/*" = ["E501", "BLE001"]

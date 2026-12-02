@@ -1,0 +1,38 @@
+version: 2
+
+# Dependency update PRs. Security alerts work off the dependency graph and
+# don't need this file - this is only about routine version bumps.
+updates:
+  # GitHub Actions used by .github/workflows/: the eklundjon/ha-workflows tag
+  # pinned by test.yaml and release.yaml, plus actions/checkout.
+  # hacs/action@main and home-assistant/actions/hassfest@master deliberately
+  # track moving branches per their vendors' documented usage.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Python test dependencies: requirements_test.txt (ruff) and
+  # requirements_ha_latest.txt (PHACC). PHACC gets its own group so a Home
+  # Assistant bump that breaks something doesn't hold up ruff.
+  #
+  # Dependabot resolves with the Python in .python-version. Keep that file at
+  # the "HA latest" job's Python.
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+    groups:
+      home-assistant:
+        patterns: ["pytest-homeassistant-custom-component"]
+      python:
+        patterns: ["*"]

@@ -1,0 +1,223 @@
+# ha-tivo - Plan and Build Context
+
+Home Assistant custom integration for controlling a **TiVo Series 4 (Premiere)** DVR over its local network interfaces. It's built for an occasional-use OTA (antenna) box, without any cloud EPG dependency.
+
+## Working agreement
+
+- **Validate before mutating.** Probe state before taking an action. The config flow tests the TCP connection before creating an entry; note the non-Live-TV `CH_STATUS` caveat in [Port 31339 protocol](#port-31339-protocol).
+- **Reasoning before conclusions.** In PRs and code comments, explain *why* a choice was made, not just what it does.
+- **One feature or fix per commit, one step at a time.** Each Phase 1 step below is sized as an independently reviewable commit/PR.
+- **Local and cloud-independent.** Everything in the core talks directly to the TiVo on the LAN. Schedules Direct and Zap2It are out of scope (ADR-006).
+- **Control never waits on enrichment.** Optional metadata layers fail open and never block remote or channel control (ADR-008).
+
+**Dev environment:** macOS, local Home Assistant instance at `~/ha-work` (symlink `custom_components/tivo` into `~/ha-work/config/custom_components/tivo`), Python 3.14 for HA latest (`requirements_ha_latest.txt`) and Python 3.13 for the HA 2025.4 minimum test venv. CI runs via `eklundjon/ha-workflows@v1.1.0` (`test.yml` and `release.yml`), plus local HACS and hassfest checks.
+
+**Repo name and domain:** repo `eklundjon/ha-tivo`, integration domain `tivo`, minimum Home Assistant **2025.4** (`hacs.json` `"homeassistant": "2025.4.0"`). `tivo` is unused in HA Core; it would only collide with another custom `tivo` integration installed at the same time (call that out in the README).
+
+---
+
+## Goal and scope
+
+Control a **TiVo Series 4 (Premiere)** over the LAN for **OTA (antenna)** TV. Because the Premiere has a built-in ATSC tuner, there's no CableCARD and no cable-lineup-matching problem - OTA channels are the local market's `major.minor` numbers (e.g. `7.1`).
+
+**Phase 1 deliverable:** a `remote` entity, a manual favorites list (name / channel / logo) exposed as `button` entities with channel logos, Zeroconf discovery + reconfigure flow, `diagnostics.py`, and optional channel `sensor` + recording `binary_sensor` from `CH_STATUS`. Nothing in Phase 1 depends on external services or on Mind RPC.
+
+**After Phase 1:** `media_player` with channel-logo artwork, and (maybe) local live-guide enrichment over Mind RPC or recordings over TiVoConnect (see [Future avenues](#future-avenues)).
+
+### Why from scratch
+
+Five prior community integrations exist; none is a clean fork base, though one is worth reading for reference:
+
+- **BookCatKid/ha-tivo** - closest modern prior art. Config flow, HACS-installable, Zeroconf discovery, `media_player`, and a `tivo.send_command` service over port 31339. Worth reading as a wiring sanity-check, not forking: very few commits and no releases or Series 4 testing; its artwork/EPG path depends on Zap2It over the internet (rejected by ADR-006); and its command list includes `VOLUMEUP`/`VOLUMEDOWN`/`MUTE`, which the protocol doesn't expose.
+- **groupwhere/homeassistant-tivo** - archived 2023, last meaningfully updated for HA 0.92 (2019). Good `media_player` entity model and useful protocol notes, but YAML-only and predates modern async and `MediaPlayerEntityFeature` APIs, plus a fragile Zap2It artwork dependency.
+- **Timman70/hass-tivo** - config-flow setup, but models momentary remote keys as `switch` entities (semantic mismatch - a keypress isn't persistent on/off state), no releases.
+- **bertbert72/HomeAssistant_VirginTivo** - UK Virgin Media-specific, YAML-era, not applicable to a US OTA box.
+- **merdely/ha-tivo** - shell scripts and YAML glue (`shell_command` / `intent_script`) for DialogFlow. Not an integration; only useful takeaway is confirming `IRCODE RECORD` works as a one-shot "record what's on now."
+
+All of them use the same port-31339 primitives (`SETCH`/`IRCODE`/`TELEPORT`). None uses Mind RPC.
+
+### Platform status
+
+Xperi discontinued TiVo hardware in October 2025. That means the protocols are effectively frozen (no firmware churn, and the Mind RPC cert situation won't move further), and there's no active upstream community to lean on. Treat this as a self-maintained integration, while still shipping the README, diagnostics, and issue templates a stranger needs (see `ha-integration-repo` conventions).
+
+---
+
+## Local interfaces on a Series 4
+
+| Interface | Port | Transport / Auth | Gives you | Status here |
+|---|---|---|---|---|
+| **TCP Remote Protocol** | 31339 | Raw TCP, no auth (enable "Allow Network Remote Control" on box) | Remote keypresses, channel tune, screen teleport, channel + recording-state push | **Phase 1 core.** Officially documented (Crestron partnership). Simple and stable. |
+| **TiVoConnect / NowPlaying** | 443 (HTTPS) | Digest auth: user `tivo`, password = MAK | XML list of **recordings** with metadata | Future. Not guide data and not on-screen playback state. Known retrieval bug. |
+| **Mind RPC** | 1413 | JSON over TLS, PKCS12 client cert + password + MAK | Guide/EPG, search, to-do, season passes, **live-channel now-playing** | Future. Reverse-engineered; Series 4 is the reference platform. Heaviest lift. |
+
+---
+
+## Port 31339 protocol
+
+**Connection:** raw TCP to `<tivo-ip>:31339`. Despite the "telnet" nickname, it isn't telnet - it expects complete command lines, and telnet character-by-character negotiation breaks it. Enable on the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), set **Allow Network Remote Control = Yes**.
+
+**Framing:** the official TiVo TCP Remote Protocol v1.1 spec terminates commands and responses with `\r` (CR), not necessarily `\r\n`. Confirm on the real Series 4 before assuming `StreamReader.readline()` (which splits on `\n`).
+
+**Unsolicited status pushes:** on live-TV connect and on channel/tuner changes, the box pushes:
+
+```text
+CH_STATUS <channel> <status>
+CH_STATUS <major> <minor> <status>
+```
+
+- Channels are zero-padded (e.g. `0613`, or `0007 0001` for an OTA subchannel - confirm exact Series 4 format on the box).
+- `<status>` is `LOCAL` | `REMOTE` | `RECORDING` (tuner state, not "what you're watching").
+- **Non-Live-TV caveat:** when the box is in Standby, on TiVo Central, or playing a recording, TCP connect to 31339 succeeds, but the box may *not* emit `CH_STATUS` until Live TV is entered. Do not treat initial silence as a connection failure during config-flow validation or startup - verify TCP connect, and opportunistically consume an initial `CH_STATUS` within a short timeout.
+
+**Commands:**
+
+| Command | Effect |
+|---|---|
+| `IRCODE <button>` | Simulate a remote keypress (`UP`, `DOWN`, `LEFT`, `RIGHT`, `SELECT`, `PLAY`, `PAUSE`, `FORWARD`, `REVERSE`, `ADVANCE`, `REPLAY`, `CHANNELUP`, `CHANNELDOWN`, `GUIDE`, `TIVO`, `LIVETV`, `THUMBSUP`, `THUMBSDOWN`, `RECORD`, `STANDBY`, `NUM0`–`NUM9`, `ENTER`, `CLEAR`, etc.) |
+| `KEYBOARD <key>` | Keyboard/text entry |
+| `TELEPORT <screen>` | Jump to a UI screen: `TIVO`, `LIVETV`, `GUIDE`, `NOWPLAYING`. `TELEPORT LIVETV` returns `LIVETV_READY` - wait for it before `SETCH`/`FORCECH` if not already in Live TV |
+| `SETCH <channel>` | Tune channel (or `SETCH <major> <minor>` for subchannels - confirm space vs. dot on the box). Only works in Live TV; won't interrupt a recording (switches the other tuner, or fails with `CH_FAILED RECORDING <title>` if both are busy) |
+| `FORCECH <channel>` | Force-tune regardless of state (cancels a recording without confirmation) |
+
+**Responses / error codes:** `LIVETV_READY`, `CH_STATUS ...`, `MISSING_TELEPORT_NAME`, `CH_FAILED`, `MISSING_CHANNEL`, `MALFORMED_CHANNEL`, `INVALID_CHANNEL`, `NO_LIVE`, `INVALID_KEY`, `INVALID_COMMAND`, `COMMAND_TIMEOUT`.
+
+**Known quirks:**
+- **Single client:** historically only one TCP controller at a time. Close the socket promptly in `async_unload_entry` and on `EVENT_HOMEASSISTANT_STOP`, and avoid opening a second probe connection to the same host during `reconfigure` while the active client holds port 31339.
+- **`COMMAND_TIMEOUT`:** fires when the box waits too long on an idle connection - normal, tolerate it rather than dropping the session.
+- **Modal dialogs:** on-screen prompts (e.g. end-of-recording "delete?") block control until they time out.
+- **Non-Live-TV disconnects:** socket can drop or go quiet outside Live TV.
+- **No real power control:** TiVo DVRs are always on; `STANDBY` is an `IRCODE` toggle, not power state.
+- **No network volume:** the box sends volume to the TV/AVR over IR only. Do not expose volume controls.
+
+**mDNS / Zeroconf discovery:** TiVo boxes advertise `_tivo-remote._tcp.local.` (alongside `_tivo-videos._tcp` and `_tivo-mindrpc._tcp`) with TXT records including `TSN` (TiVo Service Number), `platform`, and `swversion`. Confirm what the Series 4 actually broadcasts before writing the discovery matcher.
+
+**Reference implementations:** `wmcbrine/tivoremote` and the official TiVo TCP Network Remote Control Protocol v1.1 PDF.
+
+---
+
+## Architecture and entity model
+
+### Connection layer (`TivoClient`) and coordinator
+
+Build `TivoClient` on plain `asyncio.open_connection` (not `serialx` - unlike Anthem/OPPO/Samsung, TiVo has no RS-232 port, so serial/RFC2217/ESPHome transports don't apply; ADR-009):
+
+- Persistent TCP connection to port 31339 with reconnect/backoff.
+- Reader task that handles `\r` / `\r\n` framing, parses unsolicited `CH_STATUS` (both 3-token and 4-token forms), and pushes state into a push-mode `DataUpdateCoordinator` (`update_interval=None`, calling `async_set_updated_data`).
+- Single-flight command lock with response matching; tolerate `COMMAND_TIMEOUT`.
+- Track recent protocol traffic / last raw `CH_STATUS` in memory for `diagnostics.py`.
+- Surface connection state so entities mark themselves unavailable when disconnected, with `log-when-unavailable` suppression (log once on drop and once on recovery).
+- Pure Python, unit-tested against fake asyncio streams.
+
+Store `TivoRuntimeData(client, coordinator)` on typed `entry.runtime_data` (`type TivoConfigEntry = ConfigEntry[TivoRuntimeData]`), never `hass.data`.
+
+### Entities
+
+All entities share one `DeviceInfo` (identifiers `{(DOMAIN, unique_id)}`, `manufacturer="TiVo"`, plus `model`, `sw_version`, and `serial_number` when known from Zeroconf), set `_attr_has_entity_name = True`, and use `translation_key` backed by `strings.json` / `translations/en.json`.
+
+- **`remote`** *(Phase 1)* - `async_send_command` relays `IRCODE` / `KEYBOARD` / `TELEPORT` (respecting `num_repeats` and `delay_s`), raising translated `HomeAssistantError` / `ServiceValidationError` on invalid commands or connection failures. Because TiVo has no power state, keep `is_on = True` while connected (`None` if disconnected/unavailable) and treat `turn_on`/`turn_off` carefully (explicitly decide: no-op vs. `IRCODE STANDBY`; avoid `RemoteEntityFeature.ACTIVITY` since port 31339 doesn't report current screen after physical-remote presses).
+- **`button` (per favorite)** *(Phase 1)* - press tunes the channel (`SETCH`, or `TELEPORT LIVETV` → `LIVETV_READY` → `SETCH` if needed). Set `_attr_entity_picture` from the favorite's `logo` so channel logos work on dashboards in Phase 1. Key `unique_id` on a stable favorite ID (e.g. UUID) so renaming a favorite doesn't create orphan entities.
+- **`sensor` (current channel) + `binary_sensor` (recording)** *(Phase 1)* - direct projections of `CH_STATUS` via `CoordinatorEntity`.
+- **`media_player`** *(Phase 2)* - transport via `IRCODE`, channel tuning via `async_play_media` (`MediaType.CHANNEL`), `source_list` = `TELEPORT` screens, artwork from the favorites logo map. No volume feature.
+
+Anti-pattern to avoid: never model momentary remote keys as `switch` entities.
+
+### Config flow, discovery, reconfigure, and favorites options
+
+- **Config flow (`user` + `zeroconf` + `reconfigure`):**
+  - `user` step: `host` (required), `name` (optional default "TiVo"). Tests TCP connection before creating the entry.
+  - `zeroconf` step: matches `_tivo-remote._tcp.local.`, uses `TSN` as `unique_id` (falling back to normalized host/MAC for manual setup if no TSN is available), updates `CONF_HOST` automatically if the IP changes (`_abort_if_unique_id_configured(updates=...)`), and captures `platform`/`swversion` for `DeviceInfo`.
+  - `reconfigure` step: lets a user change `host` (or `name`) via `_get_reconfigure_entry()` and `async_update_reload_and_abort()` without losing favorites or entity history.
+- **Options flow (`OptionsFlowWithReload`):**
+  - Uses `OptionsFlowWithReload` (not `ConfigSubentryFlow`, so every favorite button stays on the single TiVo device card; ADR-010). Do not pass `config_entry` to `__init__` or assign `self.config_entry` (removed in HA 2025.12).
+  - Menu loop supporting **add**, **edit**, and **remove** for favorites. Each favorite is `{ id, name, channel, logo }`:
+    - `id`: stable identifier used for the button's `unique_id`.
+    - `channel`: string, not int (OTA `major.minor`, e.g. `"7.1"`).
+    - `logo`: optional free-text URL (`https://...`) or local HA path (`/local/...`), validated as a plausible URL or `/local/` path.
+  - On removal, explicitly delete the orphaned `button` entity from `entity_registry` so removed favorites don't linger as unavailable/restored entities.
+  - The favorites list is one data structure with two consumers: Phase 1 favorite `button` entities (including their `entity_picture`) and Phase 2 `media_player` channel-logo lookup.
+
+### Channel-number normalization
+
+The box reports zero-padded channels (`0613`, and likely `0007 0001` for OTA subchannels), while favorites use `613` or `7.1`. Normalize both ingest (`CH_STATUS` → canonical string like `"613"` or `"7.1"`) and outbound formatting (canonical `"7.1"` → wire syntax confirmed on the box) in one pure, unit-tested helper module.
+
+### Diagnostics and branding
+
+- **`diagnostics.py`:** implement `async_get_config_entry_diagnostics` using `async_redact_data` for host/IP, TSN/serial, and MAC. Include device metadata, options (favorites), current coordinator state, and recent raw protocol lines so a diagnostics file from an untested TiVo model is enough to debug it.
+- **`brand/`:** ship `custom_components/tivo/brand/{icon.png,icon@2x.png}` for HA 2026.3+ local brand icons (do not submit to `home-assistant/brands`). Note in the README that a new `brand/` folder needs a Home Assistant restart to appear.
+
+---
+
+## Phase 1 plan
+
+Ordered by dependency; each step is one commit/PR.
+
+1. **Repo scaffold and CI.** `custom_components/tivo/` (`manifest.json`, `const.py`, `__init__.py` with typed `runtime_data` setup/unload, minimal `config_flow.py` stub, `strings.json` / `translations/en.json`), `hacs.json` (`2025.4.0`), `eklundjon/ha-workflows@v1.1.0` callers (`test.yaml`, `release.yaml`), local `hacs.yaml` and `hassfest.yaml`, `dependabot.yml`, `pyproject.toml` (ruff), `requirements_test.txt`, `requirements_ha_latest.txt`, `.python-version`, `.github/ISSUE_TEMPLATE/`, `LICENSE`, `README.md`, and baseline tests.
+2. **Live-box probe + `TivoClient` connection/reader layer.** First run a small bench probe (`scripts/`) against the Premiere for mDNS records and port 31339 framing (`\r` vs `\n`, non-Live-TV `CH_STATUS`, OTA subchannel syntax). Then build `TivoClient` (persistent TCP, reader task, `CH_STATUS` parser, channel normalization helper, reconnect/backoff, `COMMAND_TIMEOUT` tolerance) with full fake-stream unit tests.
+3. **Coordinator, config flow (`user` + `zeroconf` + `reconfigure`), and `diagnostics.py`.** Wire push-mode `DataUpdateCoordinator` into `async_setup_entry`, implement `user`, `zeroconf`, and `reconfigure` steps in `config_flow.py` (with TCP validation before creating an entry), populate `strings.json` / `translations/en.json`, and ship `diagnostics.py` with redaction tests.
+4. **`remote` entity.** `async_send_command` → `IRCODE`/`KEYBOARD`/`TELEPORT`, translated exceptions, `DeviceInfo`, unit tests. First user-visible feature.
+5. **Options flow (`OptionsFlowWithReload`) for favorites.** Add/edit/remove favorites (`id`, `name`, `channel`, `logo`) persisted in `entry.options`, with entity-registry cleanup on removal.
+6. **Favorite `button` entities.** Materialize one `button` per favorite with `_attr_entity_picture` from `logo`, pressing tunes via `SETCH` (with `TELEPORT LIVETV` handling if the probe shows it's needed).
+7. **Channel `sensor` + recording `binary_sensor` (and `brand/` icons).** Projections of `CH_STATUS`, plus local brand icon assets.
+
+**Phase 1 exit criteria:** add the integration via Zeroconf or manual host against the real Premiere, reconfigure its IP without losing state, fire any remote command, manage favorites with logos, tune to a favorite by pressing its button, and download redacted diagnostics - with the connection surviving idle periods and reflecting physical-remote channel changes.
+
+---
+
+## Future avenues (Series 4 specific)
+
+### `media_player` with channel-logo artwork *(Phase 2, no new protocol)*
+
+Layer `media_player` on top of the Phase 1 client: transport via `IRCODE`, tuning via `async_play_media` (`MediaType.CHANNEL`) → `SETCH`/`FORCECH`, `source_list` = `TELEPORT` screens, and channel logo from the favorites map when `CH_STATUS` matches a known channel. Pure device truth plus static assets, no EPG.
+
+Logos: `tv-logo/tv-logos` (512 px PNGs, dark-optimized, US local affiliates by call sign). **License caveat:** free for personal use, attribution on redistribution, contact required before linking from a published app - do not bundle PNGs in this repo; keep logo URLs or `/local/` paths user-supplied (ADR-007).
+
+### Mind RPC (port 1413) - local live-guide enrichment
+
+Subscription-free local alternative to Schedules Direct: combine `CH_STATUS` (live channel) with an RPC guide/offer lookup for live program title and art.
+
+- Series 4 is the original RPC target (`arantius/TiVo-Commander` was built for Premiere; `kmttg` gates RPC to Series 4+). Lowest schema version / thinnest dialect, but includes `offerSearch`, NPL, to-do, and remote.
+- Python reference: `michaeluhl/libtivomind` (`cert_path` + `cert_password` + `mak` on port 1413).
+- Catches to scope before committing: PKCS12 client cert + password (from TiVo apps) plus MAK; partner/entitlement gating (`Mind RPC PartnerID X does not have access to operation offerSearch`); legacy TLS and custom HTTP-like JSON framing; unofficial protocol (now frozen post-discontinuation).
+- Keep as an optional module/coordinator that enriches `media_player` and fails open. Still unsolved by any interface: identifying which *recording* is currently playing back.
+
+### Recordings list (TiVoConnect NowPlaying XML, or RPC NPL)
+
+`https://<ip>/TiVoConnect?Command=QueryContainer&Container=/NowPlaying&Recurse=Yes`, digest auth (`tivo` / MAK). Lists recorded shows, not what's on screen. Known retrieval bug (`kmttg` added an RPC NPL fallback). Low priority for an occasional-use OTA box.
+
+---
+
+## References
+
+- **Protocol:** Official *TiVo TCP Network Remote Control Protocol v1.1* PDF; TiVoCommunity "TiVo UI Control via Telnet - No Hacking Required!" thread; `wmcbrine/tivoremote`.
+- **Existing HA integrations (read, don't fork):** `BookCatKid/ha-tivo`, `groupwhere/homeassistant-tivo`, `Timman70/hass-tivo`, `bertbert72/HomeAssistant_VirginTivo`, `merdely/ha-tivo`.
+- **Channel logos:** `tv-logo/tv-logos`.
+- **Mind RPC (future):** `michaeluhl/libtivomind`, `arantius/TiVo-Commander`, arantius gist `1009602` (`mdns-tivo-forgery.py`), `kmttg`.
+- **HTTP recordings (future):** `Dan203/pytivo`.
+
+---
+
+## Open questions (verify on the real Premiere)
+
+- **Line framing:** does the Premiere terminate `CH_STATUS` and accept commands with `\r`, `\r\n`, or both?
+- **Non-Live-TV connect behavior:** what happens on TCP connect to port 31339 when the box is in Standby, TiVo Central, or playing a recording (immediate `CH_STATUS`, or silence)?
+- **OTA subchannel syntax:** what exact tokens does `CH_STATUS` emit for `7.1` (e.g. `0007 0001 LOCAL` vs `0007.1`), and does `SETCH` expect `SETCH 7 1` or `SETCH 7.1`?
+- **`TELEPORT LIVETV` → `LIVETV_READY` timing:** does `SETCH` from a menu or recording require `TELEPORT LIVETV` + waiting for `LIVETV_READY` first?
+- **mDNS advertisements:** confirm exact service type(s) (`_tivo-remote._tcp.local.`, `_tivo-videos._tcp.local.`) and TXT keys (`TSN`, `platform`, `swversion`) broadcast by this Series 4.
+- **Idle behavior and single-client contention:** how long does an idle connection survive before `COMMAND_TIMEOUT` or disconnect, and what happens if a second client connects?
+- **`RemoteEntity` power semantics:** should `remote.turn_on`/`turn_off` be no-ops, raise `NotImplementedError`/unsupported, or send `IRCODE STANDBY`?
+- **(Future, Mind RPC):** which client cert / partner identity has entitlement for `offerSearch` on this Series 4 firmware?
+
+---
+
+## Key decisions (ADRs)
+
+- **ADR-001 - Build from scratch.** Prior integrations are stale, YAML-only, switch-based, UK-specific, or cloud-coupled. Use them for protocol and wiring reference only.
+- **ADR-002 - Port 31339 for the core, not Mind RPC.** Documented, no certs/auth, stable. RPC is optional future enrichment only.
+- **ADR-003 - `remote` + `button` + `sensor`/`binary_sensor` + (Phase 2) `media_player`; never `switch` for momentary commands.**
+- **ADR-004 - Persistent listening client pushing into a `DataUpdateCoordinator` (`update_interval=None`), not poll or connect-per-command.**
+- **ADR-005 - `channel` is a string; normalize on ingest and format on send.** Required for OTA `major.minor` subchannels.
+- **ADR-006 - No Schedules Direct or cloud EPG.** Local-only core; live now-playing, if ever added, comes from local Mind RPC.
+- **ADR-007 - Don't bundle `tv-logos` assets.** User-supplied URLs or `/local/` paths only.
+- **ADR-008 - Enrichment never gates control.** Optional metadata layers fail open.
+- **ADR-009 - Plain `asyncio.open_connection`, not `serialx`.** TiVo exposes TCP only (no RS-232 port), so serial/RFC2217/ESPHome transports do not apply.
+- **ADR-010 - `OptionsFlowWithReload` over `ConfigSubentryFlow` for favorites.** Keeps all favorite buttons on the single TiVo device card; edit + explicit entity-registry cleanup handle lifecycle cleanly.

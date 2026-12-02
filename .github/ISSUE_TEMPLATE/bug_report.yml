@@ -1,0 +1,68 @@
+name: Bug report
+description: Something doesn't work on a TiVo model this integration supports.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a model that isn't marked Verified in the README's Supported hardware table, use the **Device support report** form instead.
+
+        Please attach a diagnostics download - it's the fastest way to sort out most problems. It carries device metadata, recent raw protocol lines, and entity states, with the IP address and TSN redacted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Mention whether the box was in Live TV, a menu, Standby, or playing a recording.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: TiVo model
+      placeholder: Series 4 (Premiere)
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Software / firmware version
+      description: Shown in TiVo System Information, or on the device page in Home Assistant once discovered.
+      placeholder: "20.7.4d.RC11"
+    validations:
+      required: true
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      description: In HACS, or in custom_components/tivo/manifest.json.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      description: Settings → About.
+      placeholder: 2026.11.0
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Settings → Devices & services → TiVo, then ⋮ on the entry → Download diagnostics. Drag the file here.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug log (optional)
+      description: |
+        Turn on debug logging with this in configuration.yaml, reproduce the problem, and paste the relevant lines from home-assistant.log.
+
+        ```yaml
+        logger:
+          logs:
+            custom_components.tivo: debug
+        ```
+      render: shell

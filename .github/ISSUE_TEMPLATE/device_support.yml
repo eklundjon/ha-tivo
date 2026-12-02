@@ -1,0 +1,82 @@
+name: Device support report
+description: How the integration works (or doesn't) on a TiVo model that isn't marked Verified in the README.
+labels: ["device support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying it. A report is useful whether everything works or not - it's how an expected model moves into the Verified table.
+
+        The diagnostics download matters most here. It carries the device metadata and raw port-31339 traffic, which is usually enough to account for model quirks without the hardware in hand.
+  - type: input
+    id: model
+    attributes:
+      label: TiVo model
+      placeholder: Roamio OTA
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Software / firmware version
+      description: Shown in TiVo System Information, or on the device page in Home Assistant.
+    validations:
+      required: true
+  - type: dropdown
+    id: service
+    attributes:
+      label: Tuner / TV source
+      options:
+        - OTA (antenna)
+        - CableCARD (US)
+        - Virgin Media (UK)
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      options:
+        - label: Discovery or manual setup connected on port 31339
+        - label: Remote commands (IRCODE / KEYBOARD / TELEPORT)
+        - label: Channel tuning (including OTA subchannels if applicable)
+        - label: Channel and recording state follows changes made on the physical remote
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything that didn't work, or behaved differently
+    validations:
+      required: false
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: 2026.11.0
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Settings → Devices & services → TiVo, then ⋮ on the entry → Download diagnostics. Drag the file here.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug log (optional)
+      description: |
+        ```yaml
+        logger:
+          logs:
+            custom_components.tivo: debug
+        ```
+      render: shell

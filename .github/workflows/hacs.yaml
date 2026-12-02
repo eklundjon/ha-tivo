@@ -1,0 +1,16 @@
+name: Validate with HACS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  hacs:
+    name: HACS validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hacs/action@main
+        with:
+          category: integration
