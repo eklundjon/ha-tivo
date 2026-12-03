@@ -260,7 +260,7 @@ async def test_media_player_transport_and_source(
             blocking=True,
         )
     assert err.value.translation_key == "invalid_source"
-    assert str(err.value) == "Unknown TiVo screen 'Netflix'"
+    assert str(err.value) == "Unknown TiVo screen Netflix"
 
     # Connection failure on transport or teleport -> translated HomeAssistantError.
     client.send_ircode = AsyncMock(side_effect=TivoConnectionError("disconnected"))
@@ -333,7 +333,7 @@ async def test_media_player_play_media_channel_and_errors(
                 blocking=True,
             )
         assert err.value.translation_key == "unsupported_media_type"
-        assert "TiVo supports 'channel'" in str(err.value)
+        assert "TiVo supports channel" in str(err.value)
 
         # Validation error from TiVo -> ServiceValidationError.
         mock_tivo_client.tune_channel = AsyncMock(

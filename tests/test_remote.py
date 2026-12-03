@@ -305,7 +305,7 @@ async def test_remote_send_command_validation_errors(
             blocking=True,
         )
     assert err.value.translation_key == "invalid_command"
-    assert str(err.value) == "Invalid TiVo command 'BOGUS': INVALID_KEY"
+    assert str(err.value) == "Invalid TiVo command BOGUS: INVALID_KEY"
 
 
 async def test_remote_send_command_runtime_and_connection_errors(
@@ -336,4 +336,4 @@ async def test_remote_send_command_runtime_and_connection_errors(
             blocking=True,
         )
     assert err.value.translation_key == "command_failed"
-    assert str(err.value) == "TiVo command 'PLAY' failed: Not connected"
+    assert str(err.value) == "TiVo command PLAY failed: Not connected"

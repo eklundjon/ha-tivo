@@ -172,19 +172,19 @@
       "message": "TiVo at {host}:{port} closed the connection immediately; another client may be connected"
     },
     "invalid_command": {
-      "message": "Invalid TiVo command '{command}': {detail}"
+      "message": "Invalid TiVo command {command}: {detail}"
     },
     "command_failed": {
-      "message": "TiVo command '{command}' failed: {error}"
+      "message": "TiVo command {command} failed: {error}"
     },
     "tune_failed": {
       "message": "Could not tune TiVo to channel {channel}: {error}"
     },
     "invalid_source": {
-      "message": "Unknown TiVo screen '{source}'"
+      "message": "Unknown TiVo screen {source}"
     },
     "unsupported_media_type": {
-      "message": "Unsupported media type '{media_type}'; TiVo supports 'channel' and 'video'"
+      "message": "Unsupported media type {media_type}; TiVo supports channel and video"
     },
     "mind_unavailable": {
       "message": "TiVo Mind WebSocket (port 1502) is not configured or unavailable"
