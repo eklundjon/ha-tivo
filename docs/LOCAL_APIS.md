@@ -209,9 +209,11 @@ Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `313
 | `IRCODE TIVO` | Standby | Wakes to TiVo Central |
 | `IRCODE LIVETV` | Standby | Wakes to Live TV |
 | `IRCODE LIVETV` | Live TV | **Swaps foreground/background tuners** (e.g. `7.1` → `7.3`) |
+| `IRCODE LIVETV` | Recording playback | Leaves playback for Live TV (`liveCache` after ~1.9 s) |
+| `IRCODE TIVO`, then `IRCODE STANDBY` under ~1 s later | Standby, TiVo Central, Live TV | `STANDBY` is often lost (11 of 16 trials) and the box stays on TiVo Central; see the delay sweep below |
 | `IRCODE CLEAR`, `TELEPORT TIVO` | Standby | Ignored |
 | `TELEPORT LIVETV` | Standby | No `LIVETV_READY`; queued and fires on the *next* wake |
-| `SETCH` | Standby | `CH_FAILED NO_LIVE` |
+| `SETCH` | Standby, recording playback | `CH_FAILED NO_LIVE` |
 | `SETCH` | ~1 s after `IRCODE LIVETV` wake | Succeeds |
 | `uiNavigate x-tivo:classicui:standby` | Awake | Enters standby; `IRCODE TIVO` wakes normally afterward |
 | `uiNavigate x-tivo:classicui:standby` | **Standby** | Wedges network wake - `IRCODE TIVO`/`STANDBY`/`LIVETV` and `keyEventSend` all fail to wake the box (only `uiNavigate livetv` + `IRCODE TIVO`, or the physical remote, recovers it) |
@@ -222,7 +224,18 @@ Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `313
 Key takeaways and guard rails:
 
 - **Standby visibility:** port `31339` stays connected and silent through standby and wake-to-Central. Port `1502` reports `whatsOn` `loopset` with zeroed playback info (`end=0, position=0, speed=0`) in standby - identical to Settings, To Do List, Season Pass, Wishlist, History, Suggestions, and Music. Waking emits `idle` (TiVo Central) or `liveCache` (Live TV), so transitions *out* of standby are observable while transitions *into* standby (e.g. via the physical remote) are not.
-- **Discrete power sequence:** `IRCODE TIVO` → wait for TiVo Central (`idle` on port `1502`, ~1.4-1.6 s, or 3 s fixed delay without a MAK) → `IRCODE STANDBY` puts the box into standby reliably from either awake or standby without blindly toggling. Never use `uiNavigate x-tivo:classicui:standby`, because calling it while the box is already in standby wedges network wake.
+- **When port `31339` pushes `CH_STATUS`:** only when the channel on screen changes (`SETCH`, a tuner swap, channel up/down), plus once per connection the first time a channel is known - on connect if the box is on Live TV, otherwise on the first arrival at Live TV. After that, waking to Live TV (`IRCODE LIVETV`, the `STANDBY` toggle), going from TiVo Central to Live TV, or leaving recording playback sends nothing as long as the channel is the one last reported. So without a MAK, a wake from the physical remote is invisible until the channel changes. A tuner swap onto a channel being recorded sends `LOCAL`, then `RECORDING` ~0.2 s later.
+- **Discrete power sequence:** `IRCODE TIVO` → wait for TiVo Central (`idle` on port `1502`, 1.3-1.5 s after `TIVO` in every trial, or a fixed delay without a MAK) → `IRCODE STANDBY` puts the box into standby reliably from either awake or standby without blindly toggling. Never use `uiNavigate x-tivo:classicui:standby`, because calling it while the box is already in standby wedges network wake. Sending `STANDBY` the moment `idle` arrives worked 6/6. For the fixed delay, `scripts/bench_power.py delay` swept `TIVO` → `STANDBY` gaps (2026-12-03):
+
+  | Gap | From standby | From Live TV | From TiVo Central |
+  |---|---|---|---|
+  | 0.25-0.5 s | 0/2 | 1/2 | 0/1 |
+  | 0.75 s | 3/4 | 1/4 | 0/3 |
+  | 1.0 s | 4/4 | 4/4 | 3/3 |
+  | 1.25-2.0 s | 6/6 | 6/6 | 3/3 |
+
+  So ~1 s is the floor, with no headroom. The integration's 3 s leaves room for a box that's busy (e.g. recording on both tuners), which these trials didn't cover.
+- **Connection lifetime:** a port `1502` connection with `multiple` subscriptions and the client's 30 s WebSocket heartbeat stayed open for 24 hours (2026-12-03 23:12 to 2026-12-04 15:12). It dropped twice, at 03:51 and 03:54, and reconnected and re-subscribed within 6 s each time. Both drops came from the test host (a Mac on Wi-Fi resetting its interface during an internet outage), not the TiVo. So the box doesn't reap idle sessions on any timescale that matters.
 - **Only navigate to verified `uiNavigate` URIs:** `uiDestinationInstanceSearch` advertises URIs for uninstalled apps, and navigating to an uninstalled destination (`x-tivo:classicui:photo`) hung the test Premiere until the hardware watchdog rebooted it (followed by a slow multi-cycle startup recovery). `showcase` and `showcasegrid` returned errors; other unverified destinations (`systeminfo`, `messages`, `troubleshooting`, `timechannel`) were not tested. Keep `ha-tivo` restricted to verified URIs (`x-tivo:classicui:playback`) and never expose an arbitrary `uiNavigate` URI service.
 
 ---
@@ -262,7 +275,7 @@ Keeping port `31339` as the zero-auth Phase 1 core (so users without a MAK still
 
 ## Open questions
 
-- **Model coverage for port `1502`:** confirmed on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) and used by `lart2150/kmttg` on Roamio/Bolt/Edge; unclear whether older Series 4 firmware or Virgin Media boxes expose port `1502`. If a box refuses port `1502`, Phase 2 should degrade cleanly to port `31339` only (ADR-008).
-- **Idle WebSocket lifetime:** need to verify whether a long-lived port `1502` connection with active `multiple` subscriptions stays open across hours/overnight with periodic WebSocket pings, or whether TiVo reaps idle sessions and needs reconnect + re-subscribe.
+- **Model coverage for port `1502`:** confirmed only on Series 4 Premiere (`20.7.4d.RC15-746-2-746`). `lart2150/kmttg` added an opt-in port `1502` mode in its v2.12.0 pre-release (November 2026), with no model list; its only test capture is from a Bolt (`21.11.1.v22-USC-11-849`). Mind RPC itself is Series 4 and later, so Series 3 almost certainly lacks port `1502`. Roamio, Bolt, Edge, Mini and Virgin Media boxes are unverified. If a box refuses port `1502`, Phase 2 should degrade cleanly to port `31339` only (ADR-008).
+- **Auto-standby:** not seen yet. Left untouched on Live TV for 24 hours (2026-12-03 23:12 to 2026-12-04 15:12), the box never left `liveCache`. So either auto-standby is off on this box or it takes longer than a day. If it does happen, we expect it to look like any other entry into standby (`loopset` on port `1502`, nothing on port `31339`), but that's unconfirmed.
 - **Direct channel tuning over Mind WS:** `keyEventSend` works for relative keys (`channelUp`, etc.), whereas port `31339` `SETCH` still handles direct atomic subchannel tuning (`7 1`) cleanly. Keeping `SETCH` on port `31339` and metadata/playback/recordings on port `1502` plays to each interface's strength.
 - **Standby detection:** confirmed on Series 4 Premiere that neither port `31339` nor port `1502` distinguishes standby from `loopset` submenus (see "Standby, power, and `uiNavigate` hazards" above). Unclear whether Roamio/Bolt/Edge firmware exposes any distinct standby indicator.
