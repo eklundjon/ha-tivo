@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 # Make custom_components importable from the repo root.
@@ -52,6 +53,29 @@ MOCK_ENTRY_DATA = {
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable loading custom_components/tivo during tests."""
     yield
+
+
+@pytest.fixture(autouse=True)
+async def unload_entries_before_teardown(hass):
+    """Unload TiVo entries with async_unload_entry stubbed, before hass stops.
+
+    Tests that patch async_setup_entry leave entries LOADED with no (or stale)
+    runtime_data and no platforms, so the real unload fails during hass
+    teardown. A failed unload can leave a storage save timer pending, which the
+    harness then reports as a lingering timer on slower CI runners. Clients in
+    tests are mocks, so nothing needs the real unload here.
+    """
+    yield
+    loaded = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.state is ConfigEntryState.LOADED
+    ]
+    if loaded:
+        with patch("custom_components.tivo.async_unload_entry", return_value=True):
+            for entry in loaded:
+                await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
 
 
 @pytest.fixture(autouse=True)
