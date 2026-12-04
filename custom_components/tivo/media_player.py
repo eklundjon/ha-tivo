@@ -488,7 +488,9 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     ) -> BrowseMedia:
         """Browse Live TV (On Now) and My Shows folders via Mind WebSocket."""
         if self._mind_coordinator is None or not self._mind_coordinator.client.connected:
-            raise BrowseError("TiVo Mind WebSocket is not connected")
+            raise BrowseError(
+                translation_domain=DOMAIN, translation_key="mind_unavailable"
+            )
 
         if not media_content_id or media_content_id == "root":
             return BrowseMedia(
@@ -531,7 +533,11 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                 client, parent_folder_id=media_content_id, title="Folder"
             )
 
-        raise BrowseError(f"Unknown TiVo browse target: {media_content_id}")
+        raise BrowseError(
+            translation_domain=DOMAIN,
+            translation_key="unknown_browse_target",
+            translation_placeholders={"media_content_id": str(media_content_id)},
+        )
 
     async def _browse_live_tv(self, client: Any) -> BrowseMedia:
         rows: list[tuple[MindChannel, MindProgram | None]]
@@ -541,7 +547,11 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
             try:
                 channels = await client.async_get_channels()
             except TivoMindError as err:
-                raise BrowseError(f"Could not load Live TV guide: {err}") from err
+                raise BrowseError(
+                    translation_domain=DOMAIN,
+                    translation_key="browse_live_tv_failed",
+                    translation_placeholders={"error": str(err)},
+                ) from err
             rows = [(ch, None) for ch in channels if ch.is_digital]
 
         # Put configured favorites first, then remaining digital channels numerically.
@@ -596,7 +606,11 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                 parent_folder_id=parent_folder_id
             )
         except TivoMindError as err:
-            raise BrowseError(f"Could not load My Shows: {err}") from err
+            raise BrowseError(
+                translation_domain=DOMAIN,
+                translation_key="browse_my_shows_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
         # Keep user folders/recordings ahead of TiVo Suggestions at root.
         if parent_folder_id is None:

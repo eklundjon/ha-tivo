@@ -206,6 +206,15 @@
     },
     "mind_unavailable": {
       "message": "TiVo Mind WebSocket (port 1502) is not configured or unavailable"
+    },
+    "unknown_browse_target": {
+      "message": "Unknown TiVo Media Browser item {media_content_id}"
+    },
+    "browse_live_tv_failed": {
+      "message": "Could not load the TiVo Live TV guide: {error}"
+    },
+    "browse_my_shows_failed": {
+      "message": "Could not load TiVo My Shows: {error}"
     }
   },
   "issues": {
