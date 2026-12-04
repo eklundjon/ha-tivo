@@ -388,3 +388,43 @@ async def test_remote_send_command_runtime_and_connection_errors(
         )
     assert err.value.translation_key == "command_failed"
     assert str(err.value) == "TiVo command PLAY failed: Not connected"
+
+
+async def test_remote_power_command_errors(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """A failed IRCODE TIVO in turn_on or turn_off raises a translated error."""
+    _entry, client = setup_integration
+    client.send_ircode = AsyncMock(side_effect=TivoConnectionError("socket closed"))
+    for service in (SERVICE_TURN_ON, SERVICE_TURN_OFF):
+        with pytest.raises(HomeAssistantError) as err:
+            await hass.services.async_call(
+                REMOTE_DOMAIN, service, {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True
+            )
+        assert err.value.translation_key == "command_failed"
+        assert err.value.translation_placeholders["command"] == "IRCODE TIVO"
+
+
+@pytest.mark.parametrize(
+    ("commands", "expected"),
+    [
+        (["STANDBY"], STATE_OFF),  # bare STANDBY toggles
+        (["STANDBY", "STANDBY"], STATE_ON),
+        (["STANDBY", "IRCODE TIVO"], STATE_ON),  # explicit wake key
+        (["STANDBY", "SETCH 7.1"], STATE_ON),  # a tune wakes the box
+        (["STANDBY", "FORCECH 7.1"], STATE_ON),
+        (["STANDBY", "IRCODE PLAY"], STATE_OFF),  # other keys don't
+        (["STANDBY", "KEYBOARD A"], STATE_OFF),
+    ],
+)
+async def test_remote_send_command_power_tracking(
+    hass: HomeAssistant, setup_integration_with_mak, commands: list[str], expected: str
+) -> None:
+    """Commands known to wake or toggle standby update the assumed power state."""
+    await hass.services.async_call(
+        REMOTE_DOMAIN,
+        SERVICE_SEND_COMMAND,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_COMMAND: commands, ATTR_DELAY_SECS: 0},
+        blocking=True,
+    )
+    assert hass.states.get(ENTITY_ID).state == expected

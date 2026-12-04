@@ -688,3 +688,60 @@ async def test_media_player_browse_media(
 
         with pytest.raises(BrowseError):
             await entity.async_browse_media("other", "unknown_node")
+
+
+async def test_media_player_browse_and_play_error_paths(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Mind failures while browsing or playing surface as BrowseError / HomeAssistantError."""
+    _entry, _client, mind = setup_integration_with_mak
+    entity: TivoMediaPlayerEntity = hass.data["entity_components"][MP_DOMAIN].get_entity(
+        ENTITY_ID
+    )
+
+    # The guide grid fails: fall back to the digital channel list, sorting odd numbers last.
+    mind.async_get_grid_now = AsyncMock(side_effect=TivoMindConnectionError("grid"))
+    mind.async_get_channels = AsyncMock(
+        return_value=[
+            MindChannel("odd", "odd", "WODD"),
+            MindChannel("7.1", "7-1", "KTBCDT"),
+            MindChannel("3", "3", "KANALOG", is_digital=False),
+        ]
+    )
+    live = await entity.async_browse_media("live", "live")
+    assert [c.media_content_id for c in live.children] == ["7.1", "odd"]
+
+    # Both lookups fail.
+    mind.async_get_channels = AsyncMock(side_effect=TivoMindConnectionError("channels"))
+    with pytest.raises(BrowseError):
+        await entity.async_browse_media("live", "live")
+
+    mind.async_get_folder_items = AsyncMock(side_effect=TivoMindConnectionError("folders"))
+    with pytest.raises(BrowseError):
+        await entity.async_browse_media("my_shows", "my_shows")
+
+    # A show with no artwork, and browsing while Mind is down.
+    mind.async_get_collection_image = AsyncMock(return_value=None)
+    assert await entity.async_get_browse_image("folder", "tivo:rf.1", "tivo:cl.1") == (
+        None,
+        None,
+    )
+    mind.connected = False
+    with pytest.raises(BrowseError):
+        await entity.async_browse_media()
+    mind.connected = True
+
+    # Starting a recording fails on the box.
+    mind.async_play_recording = AsyncMock(side_effect=TivoMindConnectionError("nav"))
+    with pytest.raises(HomeAssistantError) as err:
+        await hass.services.async_call(
+            MP_DOMAIN,
+            SERVICE_PLAY_MEDIA,
+            {
+                ATTR_ENTITY_ID: ENTITY_ID,
+                ATTR_MEDIA_CONTENT_TYPE: "recording",
+                ATTR_MEDIA_CONTENT_ID: "tivo:rc.1",
+            },
+            blocking=True,
+        )
+    assert err.value.translation_key == "command_failed"
