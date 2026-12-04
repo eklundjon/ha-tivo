@@ -1,11 +1,13 @@
 # TiVo
 
+<!-- ha-marketplace:exclude-start -->
 <img src="custom_components/tivo/brand/icon@2x.png" alt="TiVo" width="120">
 
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
 [![Home Assistant 2025.4+](https://img.shields.io/badge/Home%20Assistant-2025.4%2B-blue.svg)](https://www.home-assistant.io)
 [![Release](https://img.shields.io/github/v/release/eklundjon/ha-tivo)](https://github.com/eklundjon/ha-tivo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+<!-- ha-marketplace:exclude-end -->
 
 Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remote Control protocol (port 31339), with optional Mind WebSocket enrichment (port 1502, MAK only, no client certificate). It keeps persistent push connections so channel, program, playback, and recording updates arrive directly from the box with no polling and no cloud EPG dependency. It ships with a peanut-style TiVo Remote dashboard card, a `remote` entity, a `media_player` entity (with live guide metadata, seeking, and My Shows / Live TV browsing when a MAK is provided), favorite-channel buttons, and DVR sensors.
 
@@ -34,6 +36,7 @@ Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remo
 
 If you try one of these, a [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with a diagnostics download is how it moves into the Verified table, whether everything works or not.
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 ### Marketplace or HACS
@@ -42,13 +45,14 @@ If you try one of these, a [device support report](https://github.com/eklundjon/
 
 The button opens this repository in Home Assistant's Marketplace (2026.11 and later) or in HACS (earlier versions). Until it's in the default catalog, add it as a custom repository: `https://github.com/eklundjon/ha-tivo`, category **Integration**. Then download it.
 
-- Restart Home Assistant after installing so the `brand/` icons appear on the integration page and the bundled card's static path mounts cleanly.
-
 ### Manual
 
-Copy `custom_components/tivo` from the [latest release](https://github.com/eklundjon/ha-tivo/releases) into your configuration's `custom_components/` directory, then restart Home Assistant.
+Copy `custom_components/tivo` from the [latest release](https://github.com/eklundjon/ha-tivo/releases) into your configuration's `custom_components/` directory.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
+
+Restart Home Assistant after installing, so the `brand/` icons show up on the integration page and the bundled card gets served.
 
 TiVo DVRs with Network Remote Control enabled broadcast `_tivo-remote._tcp.local.` over mDNS and appear automatically under **Settings → Devices & services**. Click **Configure**, confirm or edit the box name, optionally enter your 10-digit **Media Access Key (MAK)** for port-1502 Mind WebSocket enrichment, and Home Assistant validates the connection and adds the device (capturing model, firmware version, and TSN).
 
@@ -154,6 +158,61 @@ One momentary button per favorite configured in Options, with its logo as `entit
 - **Active recordings (`sensor.<name>_active_recordings`, MAK only):** live count across all tuners with titles, channels, and end times.
 - **Scheduled recordings (`sensor.<name>_scheduled_recordings`, MAK only):** To-Do count with next upcoming recording title, channel, and start time.
 
+## How it updates
+
+The box pushes its updates. The only timed request is a 5-minute refresh of disk usage and the To-Do list.
+
+- **Port 31339:** one persistent TCP connection. The box sends `CH_STATUS` on every channel change and says nothing otherwise (see Known limitations). A dropped connection reconnects with backoff from 2 s up to 60 s, and TCP keepalive catches a box that disappears without closing the socket.
+- **Port 1502 (MAK only):** one persistent WebSocket with four push subscriptions: tuner state, what's on, playback (position and speed, throttled to one update a second by the box), and in-progress recordings. Disk usage and the To-Do list refresh every 5 minutes, and right after a recording starts or stops. Reconnects back off from 5 s up to 2 minutes.
+- **Playback position:** written to the media player when the speed changes, on a seek, and otherwise every 5 minutes. The frontend extrapolates in between, so the progress bar moves without filling the recorder.
+- **Artwork:** looked up from the box (`collectionSearch`) the first time a show comes up, cached for the session, and loaded through Home Assistant's image proxy.
+- **Channel logos:** fetched only when you run **Fetch missing channel logos**.
+
+## Automation examples
+
+Put the box into standby at night (`remote.turn_off` lands on TiVo Central first, so it works from any screen):
+
+```yaml
+triggers:
+  - trigger: time
+    at: "01:00:00"
+actions:
+  - action: remote.turn_off
+    target:
+      entity_id: remote.living_room_tivo
+```
+
+Tune to a favorite on weekday mornings. A favorite button wakes the box from standby on its own:
+
+```yaml
+triggers:
+  - trigger: time
+    at: "06:30:00"
+conditions:
+  - condition: time
+    weekday: [mon, tue, wed, thu, fri]
+actions:
+  - action: button.press
+    target:
+      entity_id: button.living_room_tivo_ktbcdt
+```
+
+Get a notification when a recording starts (MAK only; TiVo Suggestions don't count):
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.living_room_tivo_recording
+    to: "on"
+actions:
+  - action: notify.notify
+    data:
+      message: >-
+        TiVo is recording
+        {{ state_attr('sensor.living_room_tivo_active_recordings', 'recordings')
+           | map(attribute='title') | join(', ') }}
+```
+
 ## Troubleshooting
 
 - **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
@@ -175,6 +234,14 @@ One momentary button per favorite configured in Options, with its logo as `entit
 - **Non-Live-TV silence (without MAK):** connecting on port 31339 alone while the box is in TiVo Central, Standby, or recording playback succeeds silently with no `CH_STATUS` until Live TV is entered.
 - **On-screen modals:** prompts like the end-of-recording delete dialog can temporarily block port-31339 control until dismissed or timed out.
 
+## Removing the integration
+
+1. Settings → Devices & services → TiVo, then ⋮ on each entry → **Delete**. That removes the device, its entities and favorite buttons. Deleting the last entry also deletes the logo cache (`config/.tivo_logos/`) and the card's dashboard resource.
+2. Remove any `custom:tivo-remote-card` cards from your dashboards; they show an error once the card is gone.
+3. Uninstall it from the Marketplace or HACS (or delete `custom_components/tivo`), then restart Home Assistant.
+
+Left alone: the TiVo's **Network Remote Control** setting (turn it off if nothing else uses it) and any logos you put under `config/www/` yourself.
+
 ## Related projects
 
 - [BookCatKid/ha-tivo](https://github.com/BookCatKid/ha-tivo): port-31339 config-flow integration with Zap2It cloud artwork; shares the `tivo` domain.
@@ -185,6 +252,7 @@ One momentary button per favorite configured in Options, with its logo as `entit
 
 Bug reports, device reports, and pull requests are welcome. Open an issue before starting anything larger than a small fix.
 
+<!-- ha-marketplace:exclude-start -->
 [docs/PLAN.md](docs/PLAN.md) covers architecture and ADRs; [docs/LOCAL_APIS.md](docs/LOCAL_APIS.md) documents the empirically verified port-1502 Mind WebSocket and port-443 TiVoConnect protocols. The read-only bench probes in `scripts/` (`probe_tivo.py`, `probe_mind_ws.py`, `probe_tivoconnect.py`) can be used against a live box.
 
 ```bash
@@ -202,7 +270,8 @@ python3.13 -m venv .venv-min
 # Bundled card JS tests (Node 24+)
 node --test "tests/js/*.test.mjs"
 ```
+<!-- ha-marketplace:exclude-end -->
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/eklundjon/ha-tivo/blob/main/LICENSE)
