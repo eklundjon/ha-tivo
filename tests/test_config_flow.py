@@ -443,6 +443,73 @@ async def test_user_flow_with_mak_validation_and_errors(hass: HomeAssistant) -> 
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_MAK] == MOCK_MAK
+    assert result["data"][CONF_TSN] == MOCK_TSN
+    assert result["result"].unique_id == MOCK_TSN
+
+
+async def test_manual_entry_with_mak_matches_zeroconf_by_tsn(hass: HomeAssistant) -> None:
+    """A manual entry with a MAK gets the TSN as unique ID, so discovery follows IP changes."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: MOCK_HOST, CONF_PORT: MOCK_PORT, CONF_NAME: "TiVo", CONF_MAK: MOCK_MAK},
+        )
+        await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.unique_id == MOCK_TSN
+
+    # The box moves to a new IP: Zeroconf updates the manual entry instead of offering it.
+    moved = ZeroconfServiceInfo(
+        ip_address=ip_address("192.168.42.99"),
+        ip_addresses=[ip_address("192.168.42.99")],
+        hostname="DVR-00A0.local.",
+        name=f"{MOCK_NAME}._tivo-remote._tcp.local.",
+        port=MOCK_PORT,
+        type="_tivo-remote._tcp.local.",
+        properties=dict(MOCK_DISCOVERY.properties),
+    )
+    with patch("custom_components.tivo.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_ZEROCONF}, data=moved
+        )
+        await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.168.42.99"
+
+    # Adding the same box manually again, by any address, aborts on the TSN.
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_HOST: "tivo.lan", CONF_PORT: MOCK_PORT, CONF_NAME: "TiVo", CONF_MAK: MOCK_MAK},
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
 
 
 async def test_reconfigure_add_and_clear_mak(

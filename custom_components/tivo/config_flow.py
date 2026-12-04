@@ -94,6 +94,14 @@ def _friendly_model(raw_platform: str | None) -> str | None:
     return PLATFORM_MODELS.get(raw_platform, raw_platform)
 
 
+def _tsn_from_body_id(body_id: str | None) -> str | None:
+    """Return the TSN from a Mind bodyId ('tsn:<TSN>'), as Zeroconf's TSN reports it."""
+    if not body_id:
+        return None
+    tsn = body_id.removeprefix("tsn:").strip()
+    return tsn if tsn and tsn != "-" else None
+
+
 class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for TiVo."""
 
@@ -107,6 +115,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
+        self._mind_tsn: str | None = None
 
     async def _async_validate_endpoint(
         self, host: str, port: int
@@ -124,11 +133,17 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def _async_validate_mak(self, host: str, mak: str) -> dict[str, str]:
-        """Probe port 1502 Mind WebSocket with the optional MAK."""
+        """Probe port 1502 Mind WebSocket with the optional MAK.
+
+        On success, the box's TSN (from its Mind bodyId) is kept in self._mind_tsn.
+        """
+        self._mind_tsn = None
         if not mak:
             return {}
         try:
-            await validate_mind_connection(async_get_clientsession(self.hass), host, mak)
+            body_id = await validate_mind_connection(
+                async_get_clientsession(self.hass), host, mak
+            )
         except TivoMindAuthError:
             return {CONF_MAK: "invalid_mak"}
         except TivoMindConnectionError:
@@ -136,6 +151,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         except Exception:
             _LOGGER.exception("Unexpected error validating Mind WS at %s", host)
             return {"base": "unknown"}
+        self._mind_tsn = _tsn_from_body_id(body_id)
         return {}
 
     def _async_update_and_abort(
@@ -183,6 +199,12 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                 entry_data: dict[str, Any] = {CONF_HOST: host, CONF_PORT: port}
                 if mak:
                     entry_data[CONF_MAK] = mak
+                # With a MAK we know the TSN, the same ID Zeroconf uses, so a
+                # later discovery matches this entry and follows IP changes.
+                if self._mind_tsn:
+                    await self.async_set_unique_id(self._mind_tsn)
+                    self._abort_if_unique_id_configured()
+                    entry_data[CONF_TSN] = self._mind_tsn
                 return self.async_create_entry(
                     title=name,
                     data=entry_data,

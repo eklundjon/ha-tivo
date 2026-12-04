@@ -14,7 +14,7 @@ Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remo
 - Home Assistant **2025.4** or later.
 - A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
 - *(Optional)* Your 10-digit **Media Access Key (MAK)** (*TiVo button → Settings & Messages → Account & System Information → Media Access Key*) to enable port-1502 Mind WebSocket enrichment: live program titles, real play/pause state and seeking, My Shows / Live TV media browsing, disk-usage and recording sensors, and one-click OTA channel import for favorites. No `.p12` client certificate is required.
-- A static IP or DHCP reservation is useful if you configure the box manually; Zeroconf-discovered entries follow IP changes automatically by TSN.
+- A static IP or DHCP reservation is useful if you configure the box manually without a MAK. Zeroconf-discovered entries, and manual entries set up with a MAK, follow IP changes automatically by TSN.
 
 > **Already using another custom `tivo` integration (such as `BookCatKid/ha-tivo` or `groupwhere/homeassistant-tivo`)?** They install into the same `custom_components/tivo` domain, so only one can be installed at a time. Remove the existing integration and its config entry before installing this one.
 
