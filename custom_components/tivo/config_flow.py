@@ -126,13 +126,11 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def _async_validate_mak(self, host: str, mak: str) -> dict[str, str]:
-        """Probe port 1502 Mind WebSocket with the optional MAK.
+        """Probe port 1502 Mind WebSocket with a MAK (callers skip it when blank).
 
         On success, the box's TSN (from its Mind bodyId) is kept in self._mind_tsn.
         """
         self._mind_tsn = None
-        if not mak:
-            return {}
         try:
             body_id = await validate_mind_connection(
                 async_get_clientsession(self.hass), host, mak

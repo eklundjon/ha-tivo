@@ -686,8 +686,9 @@ async def test_media_player_browse_media(
         )
         assert await entity.async_get_browse_image("folder", "tivo:rf.0", None) == (None, None)
 
-        with pytest.raises(BrowseError):
+        with pytest.raises(BrowseError) as err:
             await entity.async_browse_media("other", "unknown_node")
+        assert str(err.value) == "Unknown TiVo Media Browser item unknown_node"
 
 
 async def test_media_player_browse_and_play_error_paths(
@@ -713,12 +714,14 @@ async def test_media_player_browse_and_play_error_paths(
 
     # Both lookups fail.
     mind.async_get_channels = AsyncMock(side_effect=TivoMindConnectionError("channels"))
-    with pytest.raises(BrowseError):
+    with pytest.raises(BrowseError) as err:
         await entity.async_browse_media("live", "live")
+    assert str(err.value) == "Could not load the TiVo Live TV guide: channels"
 
     mind.async_get_folder_items = AsyncMock(side_effect=TivoMindConnectionError("folders"))
-    with pytest.raises(BrowseError):
+    with pytest.raises(BrowseError) as err:
         await entity.async_browse_media("my_shows", "my_shows")
+    assert str(err.value) == "Could not load TiVo My Shows: folders"
 
     # A show with no artwork, and browsing while Mind is down.
     mind.async_get_collection_image = AsyncMock(return_value=None)
@@ -727,8 +730,9 @@ async def test_media_player_browse_and_play_error_paths(
         None,
     )
     mind.connected = False
-    with pytest.raises(BrowseError):
+    with pytest.raises(BrowseError) as err:
         await entity.async_browse_media()
+    assert str(err.value) == "TiVo Mind WebSocket (port 1502) is not configured or unavailable"
     mind.connected = True
 
     # Starting a recording fails on the box.

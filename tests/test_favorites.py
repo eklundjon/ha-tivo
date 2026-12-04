@@ -22,6 +22,11 @@ from custom_components.tivo.mind_client import MindChannel, TivoMindConnectionEr
 
 from .conftest import MOCK_TSN
 
+TWO_FAVORITES = [
+    {"id": "fav1", "name": "ABC 7", "channel": "7.1"},
+    {"id": "fav2", "name": "WGN", "channel": "9.1"},
+]
+
 # ── Favorites helpers ──────────────────────────────────────────────────────────
 
 
@@ -470,3 +475,120 @@ async def test_options_fetch_logos_downloads_selected_matches(
         )
     assert result2["type"] is FlowResultType.ABORT
     assert result2["reason"] == "no_logos_found"
+
+
+async def _menu(hass: HomeAssistant, entry, step: str | None = None) -> dict:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    if step is not None:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": step}
+        )
+    return result
+
+
+async def test_options_on_unloaded_entry_offers_no_import(
+    hass: HomeAssistant, config_entry
+) -> None:
+    """With the entry not loaded there's no Mind client, so import isn't offered."""
+    hass.config_entries.async_update_entry(config_entry, options={CONF_FAVORITES: TWO_FAVORITES})
+    result = await _menu(hass, config_entry)
+    assert "import_channels" not in result["menu_options"]
+    assert "edit_favorite" in result["menu_options"]
+
+
+async def test_options_steps_guard_against_missing_favorites(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Edit and remove fall back to the start when the favorite they need isn't there.
+
+    The menu only offers them when favorites exist and the flow keeps its own
+    working list, so this is reachable only by calling the steps directly.
+    """
+    entry, _client = setup_integration
+    hass.config_entries.async_update_entry(entry, options={CONF_FAVORITES: TWO_FAVORITES})
+    result = await _menu(hass, entry)
+    flow = hass.config_entries.options._progress[result["flow_id"]]
+
+    flow._editing_id = "gone"
+    assert (await flow.async_step_edit_favorite_details())["step_id"] == "init"
+
+    flow._favorites = []
+    assert (await flow.async_step_edit_favorite())["step_id"] == "add_favorite"
+    assert (await flow.async_step_remove_favorite())["step_id"] == "add_favorite"
+
+
+async def test_options_remove_nothing_keeps_favorites(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Submitting the remove form with nothing selected saves the list unchanged."""
+    entry, _client = setup_integration
+    hass.config_entries.async_update_entry(entry, options={CONF_FAVORITES: TWO_FAVORITES})
+    result = await _menu(hass, entry, "remove_favorite")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"favorites": []}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_FAVORITES] == TWO_FAVORITES
+
+
+async def test_options_add_another_step_without_input_shows_form(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """Entered with no input, the add-another step shows its form instead of saving."""
+    entry, _client = setup_integration
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["step_id"] == "add_favorite"
+    flow = hass.config_entries.options._progress[result["flow_id"]]
+    result = await flow.async_step_add_another_favorite()
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "add_another_favorite"
+
+
+async def test_options_import_skips_repeats_and_mind_dropping(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Import adds each selected channel once, and aborts if Mind drops after the menu."""
+    entry, _client, mind_client = setup_integration_with_mak
+    mind_client.async_get_channels = AsyncMock(
+        return_value=[
+            MindChannel("7.1", "7-1", "KTBCDT"),
+            MindChannel("36.1", "36-1", "KXANDT"),
+        ]
+    )
+    result = await _menu(hass, entry, "import_channels")
+    assert result["step_id"] == "import_channels"
+    flow = hass.config_entries.options._progress[result["flow_id"]]
+    # Called directly: the form's selector wouldn't pass a repeat or an unknown channel.
+    result = await flow.async_step_import_channels({"channels": ["36.1", "36.1", "99.1"]})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert [f.channel for f in parse_favorites(result["data"])] == ["36.1"]
+    hass.config_entries.options.async_abort(flow.flow_id)
+
+    # Mind disconnects between the menu and the import step.
+    result = await _menu(hass, entry)
+    assert "import_channels" in result["menu_options"]
+    mind_client.connected = False
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "import_channels"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "mind_unavailable"
+
+
+async def test_options_fetch_logos_without_mind_channels(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """A failed Mind channel lookup still lets the logo search run on names alone."""
+    entry, _client, mind_client = setup_integration_with_mak
+    hass.config_entries.async_update_entry(entry, options={CONF_FAVORITES: TWO_FAVORITES})
+    await hass.async_block_till_done()
+    mind_client.async_get_channels = AsyncMock(side_effect=TivoMindConnectionError("offline"))
+    with patch(
+        "custom_components.tivo.config_flow.async_find_logos", new=AsyncMock(return_value=[])
+    ) as find:
+        result = await _menu(hass, entry, "fetch_logos")
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_logos_found"
+    assert find.await_args.args[2] == {}
