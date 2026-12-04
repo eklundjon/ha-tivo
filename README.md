@@ -14,25 +14,29 @@ Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remo
 **You need:**
 
 - Home Assistant **2025.4** or later.
-- A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
-- *(Optional)* Your 10-digit **Media Access Key (MAK)** (*TiVo button → Settings & Messages → Account & System Information → Media Access Key*) to enable port-1502 Mind WebSocket enrichment: live program titles, real play/pause state and seeking, My Shows / Live TV media browsing, disk-usage and recording sensors, and one-click OTA channel import for favorites. No `.p12` client certificate is required.
+- A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. On Virgin Media boxes it's *Home → Help and Settings → Settings → Devices → Network Remote Control → Allow network based remote controls* (per [openHAB's TiVo binding docs](https://www.openhab.org/addons/bindings/tivo/); not tested here). Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
+- *(Optional)* Your 10-digit **Media Access Key (MAK)** (*TiVo button → Settings & Messages → Account & System Information → Media Access Key*) to enable port-1502 Mind WebSocket enrichment: live program titles, real play/pause state and seeking, My Shows / Live TV media browsing, disk-usage and recording sensors, and one-click OTA channel import for favorites. No `.p12` client certificate is required. Port 1502 is confirmed only on the Premiere so far (see [Supported hardware](#supported-hardware)); if your box doesn't offer it, setup says so, and the integration works without a MAK.
 - A static IP or DHCP reservation helps until Home Assistant knows the box's TSN. Discovered entries, and manual entries set up with a MAK, know it from the start and follow IP changes automatically. A box added by address without a MAK picks up its TSN the first time Zeroconf sees it at that address, or when you add a MAK through **Reconfigure**, and follows IP changes from then on. Entities, names and history carry over when it does.
 
 > **Already using another custom `tivo` integration (such as `BookCatKid/ha-tivo` or `groupwhere/homeassistant-tivo`)?** They install into the same `custom_components/tivo` domain, so only one can be installed at a time. Remove the existing integration and its config entry before installing this one.
 
 ## Supported hardware
 
+Port 31339 (remote control) is the baseline and needs no MAK. Port 1502 (Mind WebSocket, with a MAK) adds the enrichment features, and which boxes offer it is still mostly unknown.
+
 **Verified:**
 
-| Model | Firmware | Tested by | Tuner / setup |
+| Model | Firmware | Tested by | Port 31339 | Port 1502 | Notes |
+|---|---|---|---|---|---|
+| TiVo Series 4 (Premiere) | `20.7.4d.RC15-746-2-746` | @eklundjon (December 2026) | Yes | Yes (`maxMindVersion` 25) | OTA (antenna), Zeroconf discovery |
+
+**Expected, not yet tested:**
+
+| Model | Port 31339 | Port 1502 | Why |
 |---|---|---|---|
-| TiVo Series 4 (Premiere) | `20.7.4d.RC15-746-2-746` | @eklundjon (December 2026) | OTA (antenna), port 31339 + port 1502 Mind WS + Zeroconf |
-
-**Expected to work, not yet tested:**
-
-| Model | Why |
-|---|---|
-| TiVo Series 3, Roamio (Series 5), Bolt (Series 6), Edge (Series 7) | Same documented TiVo TCP Network Remote Control Protocol v1.1 on port 31339. Subchannel formatting and mDNS TXT fields may vary slightly by firmware or cable/Virgin lineup. |
+| TiVo Roamio (Series 5), Bolt (Series 6), Edge (Series 7) | Expected | Likely, unconfirmed | Same Network Remote Control Protocol v1.1 on port 31339. Port 1502 is the same Mind RPC the Premiere has; [kmttg](https://github.com/lart2150/kmttg) added a port-1502 mode in late 2026, and its only test capture is from a Bolt. |
+| TiVo Series 3 (TiVo HD, Series3) | Expected | Not expected | Port 31339 as above. Mind RPC is Series 4 and later. |
+| Virgin Media TiVo boxes | Expected | Unknown | Port 31339 as above, with Virgin's own menu path for the setting (see Requirements). Channel formatting may differ. |
 
 If you try one of these, a [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with a diagnostics download is how it moves into the Verified table, whether everything works or not.
 
@@ -216,7 +220,9 @@ actions:
 ## Troubleshooting
 
 - **"Network Remote Control is off" repair:** the box answered but refused port 31339, which it does when **Allow Network Remote Control** is off (see Requirements for where the setting lives). Home Assistant raises the repair after about 90 seconds of refusals, so a box that's still booting doesn't trip it. It keeps retrying, reconnects once the setting is back on, and clears the repair on its own. An unreachable or unplugged box times out instead and doesn't raise this repair.
-- **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
+- **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It starts with a `capabilities` summary (model, firmware, whether port 31339 and port 1502 answer, and the box's `maxMindVersion`), then device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
+  Without a MAK, downloading diagnostics opens and closes a bare WebSocket to port 1502 (no MAK is sent) to see whether the box offers it.
+- **"This TiVo doesn't offer the Mind service on port 1502":** the box answered on port 31339 but refused port 1502, or something other than the Mind WebSocket answered there. Leave the MAK blank. A [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with the model and firmware helps fill in the table above.
 - **Debug log:**
 
   ```yaml

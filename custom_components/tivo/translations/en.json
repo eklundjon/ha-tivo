@@ -58,6 +58,7 @@
       "device_busy": "The TiVo closed the connection immediately. Another app or integration is probably holding its single port-31339 connection.",
       "invalid_mak": "The TiVo rejected this Media Access Key on port 1502.",
       "mind_cannot_connect": "Could not connect to the TiVo Mind WebSocket on port 1502. Leave the MAK blank to use port 31339 only.",
+      "mind_unsupported": "This TiVo doesn't offer the Mind service on port 1502, so it can't use a Media Access Key. Leave the MAK blank to use the remote control port (31339) only.",
       "unknown": "Unexpected error while connecting to the TiVo."
     },
     "abort": {

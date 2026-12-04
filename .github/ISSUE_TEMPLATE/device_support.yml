@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for trying it. A report is useful whether everything works or not - it's how an expected model moves into the Verified table.
 
-        The diagnostics download matters most here. It carries the device metadata and raw port-31339 traffic, which is usually enough to account for model quirks without the hardware in hand.
+        The diagnostics download matters most here. It starts with a capabilities summary (including whether the box offers port 1502) and carries the device metadata and raw port-31339 traffic, which is usually enough to account for model quirks without the hardware in hand.
   - type: input
     id: model
     attributes:
@@ -42,6 +42,20 @@ body:
         - label: Remote commands (IRCODE / KEYBOARD / TELEPORT)
         - label: Channel tuning (including OTA subchannels if applicable)
         - label: Channel and recording state follows changes made on the physical remote
+  - type: dropdown
+    id: mak
+    attributes:
+      label: Media Access Key (port 1502)
+      description: What happened when you entered a MAK during setup or Reconfigure.
+      options:
+        - Accepted, and the MAK features work
+        - Accepted, but some MAK features don't work (say which below)
+        - "Setup said the box doesn't offer port 1502"
+        - Setup rejected the MAK
+        - "Setup couldn't connect to port 1502 (another error)"
+        - Didn't try a MAK
+    validations:
+      required: true
   - type: textarea
     id: notes
     attributes:

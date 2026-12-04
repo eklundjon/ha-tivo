@@ -61,6 +61,7 @@ from .mind_client import (
     TivoMindClient,
     TivoMindConnectionError,
     TivoMindError,
+    TivoMindUnsupportedError,
     validate_mind_connection,
 )
 
@@ -137,6 +138,8 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         except TivoMindAuthError:
             return {CONF_MAK: "invalid_mak"}
+        except TivoMindUnsupportedError:
+            return {CONF_MAK: "mind_unsupported"}
         except TivoMindConnectionError:
             return {CONF_MAK: "mind_cannot_connect"}
         except Exception:
