@@ -691,3 +691,154 @@ async def test_client_unexpected_read_error_reconnects(
             await client.stop()
 
     assert "Unexpected error reading from TiVo" in caplog.text
+
+
+async def test_command_timeouts_and_replies_that_end_a_wait() -> None:
+    """Tune and TELEPORT LIVETV time out without a reply, and surface error replies."""
+
+    def _respond(reader: asyncio.StreamReader, data: bytes) -> None:
+        if data == b"TELEPORT LIVETV\r":
+            reader.feed_data(b"INVALID_COMMAND\r")
+        elif data == b"SETCH 5 1\r":
+            # An unrelated status line first, then nothing: still a timeout.
+            reader.feed_data(b"CH_STATUS 0009 0001 LOCAL\r")
+
+    reader, writer = make_stream_pair(on_write=_respond)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open, response_timeout=0.05)
+    await client.start()
+    try:
+        with pytest.raises(TivoCommandError) as err:
+            await client.tune_channel("5.1", auto_livetv=False)
+        assert err.value.code == "TIMEOUT"
+
+        with pytest.raises(TivoCommandError) as err:
+            await client.teleport("LIVETV")
+        assert err.value.code == "INVALID_COMMAND"
+    finally:
+        await client.stop()
+
+
+async def test_command_write_failure_raises_connection_error() -> None:
+    """A socket error while writing a command becomes TivoConnectionError."""
+    reader, writer = make_stream_pair(fail_drain=True)
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    client = make_client(_open)
+    await client.start()
+    try:
+        with pytest.raises(TivoConnectionError, match="broken pipe"):
+            await client.send_ircode("PLAY")
+    finally:
+        await client.stop()
+
+
+async def test_client_recovers_from_socket_and_unexpected_connect_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An OSError while reading, then an unexpected error while reconnecting, both recover."""
+    r1, w1 = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+    r2, w2 = make_stream_pair(initial=b"CH_STATUS 0011 0001 LOCAL\r")
+    attempts = 0
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return r1, w1
+        if attempts == 2:
+            raise RuntimeError("driver bug")
+        return r2, w2
+
+    client = make_client(_open)
+    real_read = client._read_until_eof
+    raised = False
+
+    async def _socket_error_once() -> None:
+        nonlocal raised
+        if not raised:
+            raised = True
+            raise ConnectionResetError("reset by peer")
+        await real_read()
+
+    client._read_until_eof = _socket_error_once  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.DEBUG, logger="custom_components.tivo.client"):
+        await client.start()
+        try:
+            for _ in range(100):
+                if client.state.channel == "11.1":
+                    break
+                await asyncio.sleep(0.01)
+            assert client.connected is True
+            assert client.state.channel == "11.1"
+        finally:
+            await client.stop()
+
+    assert "TiVo socket error" in caplog.text
+    assert "Unexpected error connecting to TiVo" in caplog.text
+
+
+async def test_refused_connection_is_flagged_and_reported() -> None:
+    """A refused 31339 (NRC off) is marked refused; each reconnect attempt is reported."""
+
+    async def _refuse(host: str, port: int):
+        raise ConnectionRefusedError(61, "Connect call failed")
+
+    client = make_client(_refuse)
+    with pytest.raises(TivoConnectionError, match="Network Remote Control") as err:
+        await client.start()
+    assert err.value.refused is True
+
+    async def _timeout(host: str, port: int):
+        raise TimeoutError
+
+    with pytest.raises(TivoConnectionError) as err:
+        await make_client(_timeout).start()
+    assert err.value.refused is False
+
+    r1, w1 = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+    r2, w2 = make_stream_pair(initial=b"CH_STATUS 0011 0001 LOCAL\r")
+    attempts = 0
+
+    async def _open(host: str, port: int):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return r1, w1
+        if attempts == 2:
+            raise ConnectionRefusedError(61, "Connect call failed")
+        return r2, w2
+
+    client = make_client(_open)
+    results: list[TivoConnectionError | None] = []
+    client.set_connect_result_callback(results.append)
+    real_read = client._read_until_eof
+    dropped = False
+
+    async def _drop_once() -> None:
+        nonlocal dropped
+        if not dropped:
+            dropped = True
+            raise ConnectionResetError("NRC turned off")
+        await real_read()
+
+    client._read_until_eof = _drop_once  # type: ignore[method-assign]
+    await client.start()
+    try:
+        for _ in range(100):
+            if client.state.channel == "11.1":
+                break
+            await asyncio.sleep(0.01)
+        assert client.state.channel == "11.1"
+    finally:
+        await client.stop()
+    assert len(results) == 2
+    assert isinstance(results[0], TivoConnectionError)
+    assert results[0].refused is True
+    assert results[1] is None

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -87,7 +93,7 @@ async def test_channel_sensor_and_recording_binary_sensor(
         assert ch_state.attributes["reason"] == "RECORDING"
         assert ch_state.attributes["channel_name"] == "WGN"
         assert "entity_picture" not in ch_state.attributes
-        assert ch_state.attributes["icon"] == "mdi:television-box"
+        assert "icon" not in ch_state.attributes
         assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_ON
 
         # Channel changes to a non-favorite channel.
@@ -128,7 +134,7 @@ async def test_sensors_unknown_before_first_ch_status(
         assert ch_state is not None
         assert ch_state.state == STATE_UNKNOWN
         assert "reason" not in ch_state.attributes
-        assert ch_state.attributes["icon"] == "mdi:television-box"
+        assert "icon" not in ch_state.attributes
 
         rec_state = hass.states.get(RECORDING_ENTITY_ID)
         assert rec_state is not None
@@ -160,6 +166,8 @@ async def test_mind_dvr_sensors_and_enriched_recording_sensor(
     assert disk_state.attributes["unit_of_measurement"] == "%"
     assert disk_state.attributes["used_gb"] == 267.9
     assert disk_state.attributes["total_gb"] == 1922.7
+    disk_entry = er.async_get(hass).async_get(DISK_ENTITY_ID)
+    assert disk_entry.entity_category is EntityCategory.DIAGNOSTIC
 
     # Active & scheduled initially 0; binary sensor off
     assert hass.states.get(ACTIVE_REC_ENTITY_ID).state == "0"

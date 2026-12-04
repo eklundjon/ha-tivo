@@ -34,6 +34,7 @@ from .const import (
 )
 from .coordinator import TivoCoordinator, TivoMindCoordinator
 from .entity import device_identifier
+from .issues import async_clear_issue, async_track_connect_result
 from .mind_client import TivoMindClient
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -112,20 +113,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     try:
         await client.start()
     except TivoBusyError as err:
+        async_track_connect_result(hass, entry, err)
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN,
             translation_key="device_busy",
             translation_placeholders={"host": host, "port": str(port)},
         ) from err
     except TivoConnectionError as err:
+        async_track_connect_result(hass, entry, err)
         raise ConfigEntryNotReady(
             translation_domain=DOMAIN,
-            translation_key="cannot_connect",
+            translation_key="remote_control_refused" if err.refused else "cannot_connect",
             translation_placeholders={"host": host, "port": str(port)},
         ) from err
+    async_track_connect_result(hass, entry, None)
 
     coordinator = TivoCoordinator(hass, entry, client)
     client.set_state_callback(coordinator.handle_state_update)
+    client.set_connect_result_callback(
+        lambda err: async_track_connect_result(hass, entry, err)
+    )
 
     mind_client: TivoMindClient | None = None
     mind_coordinator: TivoMindCoordinator | None = None
@@ -187,6 +194,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> boo
         else True
     )
     if unload_ok:
+        async_clear_issue(hass, entry)
         if entry.runtime_data.mind_client is not None:
             await entry.runtime_data.mind_client.stop()
         await entry.runtime_data.client.stop()
@@ -194,7 +202,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> boo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> None:
-    """Remove dashboard resources and cached logos once the last TiVo entry is deleted."""
+    """Remove the entry's repair issue, and shared files once the last entry is deleted."""
+    # An entry deleted while retrying setup is never unloaded, so clear it here too.
+    async_clear_issue(hass, entry)
     if not hass.config_entries.async_entries(DOMAIN):
         cache_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME))
         await hass.async_add_executor_job(shutil.rmtree, cache_dir, True)

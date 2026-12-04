@@ -21,6 +21,13 @@ from custom_components.tivo.mind_client import (
     TivoMindClient,
     TivoMindCommandError,
     TivoMindConnectionError,
+    _extract_image_url,
+    _parse_folder_item,
+    _parse_program,
+    _parse_recording,
+    _parse_tuner_states,
+    _safe_int,
+    _select_best_tivo_image,
     decode_mrpc_frame,
     encode_mrpc_frame,
     validate_mind_connection,
@@ -1051,5 +1058,278 @@ async def test_collection_image_cancel_and_error_paths() -> None:
         assert await client.async_get_collection_image("tivo:cl.err") is None
         assert await client.async_get_collection_image("tivo:cl.err") is None
         assert collection_calls.count("tivo:cl.err") == 1
+    finally:
+        await client.stop()
+
+
+def test_parsers_reject_malformed_payloads() -> None:
+    """Parsers and image pickers skip malformed Mind payloads instead of raising."""
+    headers, body = decode_mrpc_frame(
+        "MRPC/2 12 2\r\nRpcId: 1\r\n\r\n[]"
+    )
+    assert headers["RpcId"] == "1"
+    assert body == {}
+
+    assert _safe_int(True) is None
+    assert _safe_int([1]) is None
+    assert _safe_int("12") == 12
+
+    assert _select_best_tivo_image("nope") is None
+    assert _select_best_tivo_image(["junk", {"imageUrl": 5}]) is None
+
+    # Non-TiVo artwork is a fallback: the first one at least 100 px wide.
+    assert _extract_image_url({"image": "nope"}) is None
+    assert (
+        _extract_image_url(
+            {
+                "image": [
+                    "junk",
+                    {"imageUrl": None},
+                    {"imageUrl": "http://vod.example/tiny.jpg", "width": 1},
+                    {"imageUrl": "http://vod.example/poster.jpg", "width": 300},
+                ]
+            }
+        )
+        == "http://vod.example/poster.jpg"
+    )
+    tiny = {"imageUrl": "http://vod.example/x.jpg", "width": 2}
+    assert _extract_image_url({"image": [tiny]}) is None
+
+    assert _parse_program({"title": "  "}) is None
+    assert _parse_recording({"title": "No id"}) is None
+    assert _parse_folder_item({"recordingFolderItemId": "tivo:rf.1"}) is None
+    assert _parse_tuner_states({"state": "nope"}) == ()
+    assert _parse_tuner_states({"state": ["junk"]}) == ()
+
+
+def test_current_program_falls_back_to_foreground_tuner() -> None:
+    """With no tuner on the playing channel, the foreground tuner's program is current."""
+    prog = MindProgram(title="Live News", channel="7.1")
+    state = MindState(
+        playback_type="liveCache",
+        playing_channel="9.1",
+        tuners=(MindTunerState("foreground", "7.1", "KTBCDT", prog),),
+    )
+    assert state.current_program == prog
+
+
+async def _connected_client(handler: Any, **kwargs: Any) -> tuple[TivoMindClient, FakeWebSocket]:
+    ws = FakeWebSocket(handler)
+    client = TivoMindClient(
+        FakeSession([ws]),
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0,
+        **kwargs,
+    )
+    await client.start()
+    for _ in range(100):
+        if client.connected:
+            break
+        await asyncio.sleep(0.01)
+    assert client.connected
+    return client, ws
+
+
+def _monitor_ids(ws: FakeWebSocket) -> dict[str, int]:
+    return {
+        h["RequestType"]: int(h["RpcId"])
+        for h, _ in ws.sent
+        if h.get("ResponseCount") == "multiple"
+    }
+
+
+async def _until(cond: Any) -> None:
+    for _ in range(100):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    assert cond()
+
+
+async def test_live_tv_artwork_resolves_onto_tuners_and_recording() -> None:
+    """A tuner offer's collectionId resolves to artwork on the tuner, then comes from the cache."""
+    base = _default_rpc_handler()
+    image = "https://i.tivo.com/images-production/collection/9/banner_360x270.jpg"
+    searches: list[str] = []
+
+    def _handler(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        if headers["RequestType"] == "collectionSearch":
+            searches.append(body["collectionId"])
+            return {
+                "type": "collectionList",
+                "collection": [{"image": [{"imageUrl": image, "width": 360, "height": 270}]}],
+            }
+        return base(headers, body, ws)
+
+    client, ws = await _connected_client(_handler)
+    try:
+        assert client.host == "192.168.42.83"
+        assert client.port == 1502
+        tuner_id = _monitor_ids(ws)["tunerStateEventRegister"]
+        offer = {
+            "title": "Evening News",
+            "collectionId": "tivo:cl.9",
+            "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+        }
+        event = {
+            "type": "tunerStateEvent",
+            "state": [
+                {
+                    "tunerId": "foreground",
+                    "channel": {"channelNumber": "7-1", "callSign": "KTBCDT"},
+                    "offer": offer,
+                }
+            ],
+        }
+        # Ignored: monitor errors and empty tuner events.
+        ws.push_response(tuner_id, {"type": "error", "code": "x"}, is_final=False)
+        ws.push_response(tuner_id, {"type": "tunerStateEvent", "state": []}, is_final=False)
+        ws.push_response(tuner_id, event, is_final=False)
+        await _until(
+            lambda: client.state.tuners
+            and client.state.tuners[0].program is not None
+            and client.state.tuners[0].program.image_url == image
+        )
+        assert searches == ["tivo:cl.9"]
+
+        # The next tuner event for the same show takes the artwork from the cache.
+        ws.push_response(tuner_id, event, is_final=False)
+        await asyncio.sleep(0.05)
+        assert client.state.tuners[0].program.image_url == image
+        assert searches == ["tivo:cl.9"]
+
+        # A malformed whatsOn event changes nothing.
+        ws.push_response(
+            _monitor_ids(ws)["whatsOnSearch"],
+            {"type": "whatsOnList", "whatsOn": []},
+            is_final=False,
+        )
+        await asyncio.sleep(0.02)
+        assert client.state.playback_type == "liveCache"
+    finally:
+        await client.stop()
+
+
+async def test_resolve_now_playing_image_updates_playing_recording() -> None:
+    """Artwork resolved for a collection also lands on the playing recording."""
+    image = "https://i.tivo.com/images-production/collection/5/banner.jpg"
+    client, _ws = await _connected_client(_default_rpc_handler())
+    try:
+        rec = MindRecording(recording_id="tivo:rc.5", title="Parade", collection_id="tivo:cl.5")
+        client._update_state(playing_recording_id="tivo:rc.5", playing_recording=rec)
+        client._cache_collection_image("tivo:cl.5", image)
+        await client._resolve_now_playing_image("tivo:cl.5")
+        assert client.state.playing_recording is not None
+        assert client.state.playing_recording.image_url == image
+
+        # Nothing to resolve: no-ops.
+        client._cache_collection_image("tivo:cl.none", None)
+        await client._resolve_now_playing_image("tivo:cl.none")
+        assert await client.async_get_collection_image("") is None
+    finally:
+        await client.stop()
+    # Disconnected: no lookup.
+    assert await client.async_get_collection_image("tivo:cl.other") is None
+
+
+async def test_fetch_playing_recording_tolerates_bad_replies() -> None:
+    """recordingSearch errors, empty lists and unparsable entries leave state alone."""
+    base = _default_rpc_handler()
+    replies: dict[str, Any] = {
+        "tivo:rc.err": {"type": "error", "code": "notFound", "text": "gone"},
+        "tivo:rc.empty": {"type": "recordingList", "recording": []},
+        "tivo:rc.bad": {"type": "recordingList", "recording": [{"title": "no id"}]},
+    }
+
+    def _handler(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        rec_ids = body.get("recordingId")
+        if headers["RequestType"] == "recordingSearch" and rec_ids and rec_ids[0] in replies:
+            return replies[rec_ids[0]]
+        return base(headers, body, ws)
+
+    client, _ws = await _connected_client(_handler)
+    try:
+        for rec_id in replies:
+            await client._fetch_playing_recording(rec_id)
+        assert client.state.playing_recording is None
+    finally:
+        await client.stop()
+    await client._fetch_playing_recording("tivo:rc.empty")  # disconnected: returns early
+
+
+async def test_grid_now_pages_and_skips_bad_rows() -> None:
+    """gridRowSearch pages 50 rows at a time, anchors the first page, and skips bad rows."""
+    base = _default_rpc_handler()
+    payloads: list[dict[str, Any]] = []
+
+    def _row(n: int) -> dict[str, Any]:
+        return {
+            "channel": {"channelNumber": f"{n}-1", "callSign": f"K{n}"},
+            "offer": [{"title": f"Show {n}"}],
+        }
+
+    def _handler(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        if headers["RequestType"] == "gridRowSearch":
+            payloads.append(body)
+            if "offset" not in body:
+                return {"type": "gridRowList", "gridRow": [_row(n) for n in range(1, 51)]}
+            return {
+                "type": "gridRowList",
+                "gridRow": [
+                    "junk",
+                    {"channel": "nope"},
+                    {"channel": {"channelNumber": "bad"}},
+                    {"channel": {"channelNumber": "60-1", "callSign": "K60"}},
+                ],
+                "isBottom": True,
+            }
+        if headers["RequestType"] == "channelSearch":
+            ktbc = {"channelNumber": "7-1", "callSign": "KTBCDT"}
+            return {"type": "channelList", "channel": ["junk", ktbc]}
+        return base(headers, body, ws)
+
+    client, _ws = await _connected_client(_handler)
+    try:
+        rows = await client.async_get_grid_now(anchor_channel="7.1", row_count=120)
+        assert len(rows) == 51
+        assert rows[-1][0].channel == "60.1"
+        assert rows[-1][1] is None
+        assert payloads[0]["anchorChannel"] == "7-1"
+        assert payloads[1]["offset"] == 50
+        assert "anchorChannel" not in payloads[1]
+        assert [c.channel for c in await client.async_get_channels()] == ["7.1"]
+    finally:
+        await client.stop()
+
+
+async def test_small_artwork_cache_eviction_and_empty_replies() -> None:
+    """Small TiVo images are skipped, the image cache is bounded, and empty replies end early."""
+    big = "https://i.tivo.com/images-production/x/banner_360x270.jpg"
+    small = {"imageUrl": "https://i.tivo.com/s.jpg", "width": 50, "height": 50}
+    assert _select_best_tivo_image([small]) is None
+    assert _extract_image_url({"image": [{"imageUrl": big, "width": 360, "height": 270}]}) == big
+
+    base = _default_rpc_handler()
+
+    def _handler(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        if headers["RequestType"] == "gridRowSearch":
+            return {"type": "gridRowList", "gridRow": []}
+        return base(headers, body, ws)
+
+    client, _ws = await _connected_client(_handler)
+    try:
+        for n in range(257):
+            client._cache_collection_image(f"tivo:cl.{n}", None)
+        assert "tivo:cl.0" not in client._collection_images
+        assert len(client._collection_images) == 256
+
+        assert await client.async_get_grid_now() == []
+
+        sent = len(_ws.sent)
+        client._update_state(body_id="")
+        await client._refresh_scheduled()
+        assert len(_ws.sent) == sent
     finally:
         await client.stop()

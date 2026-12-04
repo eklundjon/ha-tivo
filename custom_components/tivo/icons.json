@@ -1,0 +1,28 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "recording": {
+        "default": "mdi:record-rec"
+      }
+    },
+    "button": {
+      "favorite": {
+        "default": "mdi:television-classic"
+      }
+    },
+    "sensor": {
+      "active_recordings": {
+        "default": "mdi:record-circle-outline"
+      },
+      "channel": {
+        "default": "mdi:television-box"
+      },
+      "disk_usage": {
+        "default": "mdi:harddisk"
+      },
+      "scheduled_recordings": {
+        "default": "mdi:calendar-clock"
+      }
+    }
+  }
+}

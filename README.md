@@ -154,7 +154,7 @@ One momentary button per favorite configured in Options, with its logo as `entit
 
 - **Channel (`sensor.<name>_channel`):** normalized current channel from `CH_STATUS` (`7.1`, `613`), matching favorite `channel_name` and `entity_picture`, plus `program_title`, `program_subtitle`, `call_sign`, `playback_type`, and `playback_speed` when Mind WebSocket is active.
 - **Recording (`binary_sensor.<name>_recording`):** with a MAK, reports whether Mind WebSocket sees any active recording across all tuners (catching background-tuner recordings too). TiVo Suggestions don't count: the box leaves them out of its in-progress list, so the sensor can be `off` while the front-panel recording light is on. Without a MAK, falls back to the `RECORDING` reason from the most recent `CH_STATUS` tune, which stays `on` until the next channel change even after the recording stops.
-- **Disk usage (`sensor.<name>_disk_usage`, MAK only):** percentage of DVR storage used (`used_gb` / `total_gb` attributes).
+- **Disk usage (`sensor.<name>_disk_usage`, MAK only):** percentage of DVR storage used (`used_gb` / `total_gb` attributes). It's a diagnostic entity, so it's listed under Diagnostic on the device page and left off auto-generated dashboards.
 - **Active recordings (`sensor.<name>_active_recordings`, MAK only):** live count across all tuners with titles, channels, and end times.
 - **Scheduled recordings (`sensor.<name>_scheduled_recordings`, MAK only):** To-Do count with next upcoming recording title, channel, and start time.
 
@@ -215,6 +215,7 @@ actions:
 
 ## Troubleshooting
 
+- **"Network Remote Control is off" repair:** the box answered but refused port 31339, which it does when **Allow Network Remote Control** is off (see Requirements for where the setting lives). Home Assistant raises the repair after about 90 seconds of refusals, so a box that's still booting doesn't trip it. It keeps retrying, reconnects once the setting is back on, and clears the repair on its own. An unreachable or unplugged box times out instead and doesn't raise this repair.
 - **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
 - **Debug log:**
 
