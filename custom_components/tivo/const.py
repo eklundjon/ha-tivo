@@ -10,9 +10,10 @@ DEFAULT_PORT = 31339
 DEFAULT_MIND_PORT = 1502
 
 # On-disk cache for Wikimedia channel logos, served from the integration's own
-# static path rather than the user's config/www (/local).
-LOGO_CACHE_DIR_NAME = "tivo"
-LOGO_CACHE_SUBDIR = "logos"
+# static path rather than the user's config/www (/local). The folder is ours
+# alone (removing the last entry deletes it), so it must not be a name a user
+# might plausibly create, like config/tivo.
+LOGO_CACHE_DIR_NAME = ".tivo_logos"
 LOGO_CACHE_URL_BASE = "/tivo/logos"
 
 CONF_MAK = "mak"

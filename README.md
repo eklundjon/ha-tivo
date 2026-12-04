@@ -14,7 +14,7 @@ Local-only Home Assistant integration for TiVo DVRs over TiVo's TCP Network Remo
 - Home Assistant **2025.4** or later.
 - A TiVo DVR on the same LAN with **Network Remote Control** enabled. On the box: *TiVo button → Settings & Messages → Settings → Network → View Network Details* (or *Remote, CableCARD, & Devices → Network Remote Control*), then turn **Allow Network Remote Control** on. Without that setting, port 31339 refuses connections and `_tivo-remote._tcp` won't advertise.
 - *(Optional)* Your 10-digit **Media Access Key (MAK)** (*TiVo button → Settings & Messages → Account & System Information → Media Access Key*) to enable port-1502 Mind WebSocket enrichment: live program titles, real play/pause state and seeking, My Shows / Live TV media browsing, disk-usage and recording sensors, and one-click OTA channel import for favorites. No `.p12` client certificate is required.
-- A static IP or DHCP reservation is useful if you configure the box manually; Zeroconf-discovered entries follow IP changes automatically by TSN.
+- A static IP or DHCP reservation is useful if you configure the box manually without a MAK. Zeroconf-discovered entries, and manual entries set up with a MAK, follow IP changes automatically by TSN.
 
 > **Already using another custom `tivo` integration (such as `BookCatKid/ha-tivo` or `groupwhere/homeassistant-tivo`)?** They install into the same `custom_components/tivo` domain, so only one can be installed at a time. Remove the existing integration and its config entry before installing this one.
 
@@ -90,11 +90,11 @@ If you already standardize on [Nerwyn/universal-remote-card](https://github.com/
 
 ## Favorites (Options)
 
-Open **Configure** on the TiVo entry to import, add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`).
+Open **Configure** on the TiVo entry to import, add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`). Plain `http://` URLs are refused, since browsers block them on HTTPS dashboards.
 
 - **Import channels from TiVo** (when a MAK is configured): pulls your box's received OTA channel lineup via `channelSearch` (`7.1 - KTBCDT (Fox Affiliate)`, etc.) so you can check the channels you want in one pass, then edit names or fetch logos afterward.
-- **Fetch missing channel logos (Wikimedia):** looks up favorites that don't yet have a logo via Wikidata (`P154`) and Wikimedia Commons (using station callsigns and TiVo affiliate names when available), shows the matched filenames for review, and downloads 256 px PNGs once into `config/tivo/logos/` (served from `/tivo/logos/...`, cleaned up automatically if you remove the integration) so dashboards serve them locally with no hotlinking and without touching `config/www/`.
-- Check **Add another favorite after this one** to enter several channels manually in one pass.
+- **Fetch missing channel logos (Wikimedia):** looks up favorites that don't yet have a logo via Wikidata (`P154`) and Wikimedia Commons (using station callsigns and TiVo affiliate names when available), shows the matched filenames for review, and downloads 256 px PNGs once into `config/.tivo_logos/` (served from `/tivo/logos/...`, cleaned up automatically if you remove the integration) so dashboards serve them locally with no hotlinking and without touching `config/www/`.
+- Check **Add another favorite after this one** to enter several channels manually in one pass. Submit the next form with Name and Channel blank to save and finish.
 - Editing a favorite preserves its entity ID and lets you clear or swap its logo.
 - Removing favorites deletes their button entities from Home Assistant's entity registry on reload.
 - Channel logos are user-supplied (nothing is bundled in this repo). [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) has 512 px dark-optimized PNGs for most US affiliates; check its license before redistributing.
@@ -149,7 +149,7 @@ One momentary button per favorite configured in Options, with its logo as `entit
 ### Sensors and binary sensor
 
 - **Channel (`sensor.<name>_channel`):** normalized current channel from `CH_STATUS` (`7.1`, `613`), matching favorite `channel_name` and `entity_picture`, plus `program_title`, `program_subtitle`, `call_sign`, `playback_type`, and `playback_speed` when Mind WebSocket is active.
-- **Recording (`binary_sensor.<name>_recording`):** with a MAK, reports whether Mind WebSocket sees any active recording across all tuners (catching background-tuner recordings too). Without a MAK, falls back to the `RECORDING` reason from the most recent `CH_STATUS` tune, which stays `on` until the next channel change even after the recording stops.
+- **Recording (`binary_sensor.<name>_recording`):** with a MAK, reports whether Mind WebSocket sees any active recording across all tuners (catching background-tuner recordings too). TiVo Suggestions don't count: the box leaves them out of its in-progress list, so the sensor can be `off` while the front-panel recording light is on. Without a MAK, falls back to the `RECORDING` reason from the most recent `CH_STATUS` tune, which stays `on` until the next channel change even after the recording stops.
 - **Disk usage (`sensor.<name>_disk_usage`, MAK only):** percentage of DVR storage used (`used_gb` / `total_gb` attributes).
 - **Active recordings (`sensor.<name>_active_recordings`, MAK only):** live count across all tuners with titles, channels, and end times.
 - **Scheduled recordings (`sensor.<name>_scheduled_recordings`, MAK only):** To-Do count with next upcoming recording title, channel, and start time.

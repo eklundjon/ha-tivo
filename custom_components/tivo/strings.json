@@ -106,6 +106,20 @@
           "logo": "Optional https:// image URL or /local/... path under config/www/."
         }
       },
+      "add_another_favorite": {
+        "title": "Add another favorite channel",
+        "description": "Added {count} so far. Enter the next channel, or leave Name and Channel blank and submit to save and finish.",
+        "data": {
+          "name": "Name",
+          "channel": "Channel",
+          "logo": "Logo URL or /local/ path (optional)",
+          "add_another": "Add another favorite after this one"
+        },
+        "data_description": {
+          "channel": "Channel number, e.g. 7.1 or 613.",
+          "logo": "Optional https:// image URL or /local/... path under config/www/."
+        }
+      },
       "edit_favorite": {
         "title": "Select favorite to edit",
         "data": {
@@ -135,7 +149,8 @@
     "error": {
       "empty_name": "Enter a name for this favorite.",
       "invalid_channel": "Enter a valid channel number, e.g. 7.1 or 613.",
-      "invalid_logo": "Enter an http(s) URL, a /local/... path, or leave blank."
+      "invalid_logo": "Enter an https:// URL, a /local/... path, or leave blank.",
+      "insecure_logo": "Use an https:// URL or a /local/... path. http:// images don't load on HTTPS dashboards."
     },
     "abort": {
       "mind_unavailable": "TiVo Mind WebSocket (port 1502) is not connected right now.",

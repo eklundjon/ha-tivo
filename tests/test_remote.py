@@ -137,6 +137,57 @@ async def test_remote_turn_off_and_on_port_31339_only(
     assert hass.states.get(ENTITY_ID).state == STATE_ON
 
 
+
+async def test_remote_turn_off_from_standby_ignores_its_own_wake(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """turn_off's IRCODE TIVO wake doesn't flip the state on before STANDBY."""
+    _entry, client = setup_integration
+    with patch("custom_components.tivo.remote.asyncio.sleep", new=AsyncMock()):
+        await hass.services.async_call(
+            REMOTE_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True
+        )
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    states: list[str] = []
+    hass.bus.async_listen(
+        "state_changed",
+        lambda event: states.append(event.data["new_state"].state)
+        if event.data["entity_id"] == ENTITY_ID
+        else None,
+    )
+
+    # The box reports a tune while waking from turn_off's IRCODE TIVO.
+    async def _settle(_delay: float) -> None:
+        client._callback(
+            TivoState(connected=True, channel="7.1", reason="LOCAL", status_seq=5)
+        )
+
+    client.send_ircode.reset_mock()
+    with patch("custom_components.tivo.remote.asyncio.sleep", new=AsyncMock(side_effect=_settle)):
+        await hass.services.async_call(
+            REMOTE_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True
+        )
+    await hass.async_block_till_done()
+    assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
+    assert STATE_ON not in states
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    # If STANDBY then fails, the box was left awake on TiVo Central.
+    async def _fail_standby(code: str) -> None:
+        if code == "STANDBY":
+            raise TivoConnectionError("socket closed")
+
+    client.send_ircode = AsyncMock(side_effect=_fail_standby)
+    with (
+        patch("custom_components.tivo.remote.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(HomeAssistantError),
+    ):
+        await hass.services.async_call(
+            REMOTE_DOMAIN, SERVICE_TURN_OFF, {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True
+        )
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
 async def test_remote_power_with_mind_ws_coordination(
     hass: HomeAssistant, setup_integration_with_mak
 ) -> None:

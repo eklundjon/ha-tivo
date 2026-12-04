@@ -94,6 +94,14 @@ def _friendly_model(raw_platform: str | None) -> str | None:
     return PLATFORM_MODELS.get(raw_platform, raw_platform)
 
 
+def _tsn_from_body_id(body_id: str | None) -> str | None:
+    """Return the TSN from a Mind bodyId ('tsn:<TSN>'), as Zeroconf's TSN reports it."""
+    if not body_id:
+        return None
+    tsn = body_id.removeprefix("tsn:").strip()
+    return tsn if tsn and tsn != "-" else None
+
+
 class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for TiVo."""
 
@@ -107,6 +115,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
+        self._mind_tsn: str | None = None
 
     async def _async_validate_endpoint(
         self, host: str, port: int
@@ -124,11 +133,17 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         return {}
 
     async def _async_validate_mak(self, host: str, mak: str) -> dict[str, str]:
-        """Probe port 1502 Mind WebSocket with the optional MAK."""
+        """Probe port 1502 Mind WebSocket with the optional MAK.
+
+        On success, the box's TSN (from its Mind bodyId) is kept in self._mind_tsn.
+        """
+        self._mind_tsn = None
         if not mak:
             return {}
         try:
-            await validate_mind_connection(async_get_clientsession(self.hass), host, mak)
+            body_id = await validate_mind_connection(
+                async_get_clientsession(self.hass), host, mak
+            )
         except TivoMindAuthError:
             return {CONF_MAK: "invalid_mak"}
         except TivoMindConnectionError:
@@ -136,6 +151,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         except Exception:
             _LOGGER.exception("Unexpected error validating Mind WS at %s", host)
             return {"base": "unknown"}
+        self._mind_tsn = _tsn_from_body_id(body_id)
         return {}
 
     def _async_update_and_abort(
@@ -146,14 +162,20 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         title: str | None = None,
         data: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Update an entry, letting its update listener reload it (or schedule if unloaded)."""
+        """Update an entry and make sure it reloads exactly once.
+
+        A real change goes through the entry's update listener. An unchanged update
+        (e.g. reauth re-entering the same MAK after a transient rejection, which
+        left the Mind client stopped) never calls listeners, so schedule the reload
+        directly, as HA's own async_update_reload_and_abort does by default.
+        """
         kwargs: dict[str, Any] = {}
         if title is not None:
             kwargs["title"] = title
         if data is not None:
             kwargs["data"] = data
-        self.hass.config_entries.async_update_entry(entry, **kwargs)
-        if not entry.update_listeners:
+        changed = self.hass.config_entries.async_update_entry(entry, **kwargs)
+        if not changed or not entry.update_listeners:
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_abort(reason=reason)
 
@@ -177,6 +199,12 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                 entry_data: dict[str, Any] = {CONF_HOST: host, CONF_PORT: port}
                 if mak:
                     entry_data[CONF_MAK] = mak
+                # With a MAK we know the TSN, the same ID Zeroconf uses, so a
+                # later discovery matches this entry and follows IP changes.
+                if self._mind_tsn:
+                    await self.async_set_unique_id(self._mind_tsn)
+                    self._abort_if_unique_id_configured()
+                    entry_data[CONF_TSN] = self._mind_tsn
                 return self.async_create_entry(
                     title=name,
                     data=entry_data,
@@ -394,22 +422,33 @@ def _favorite_form_schema(
     channel: str = "",
     logo: str = "",
     include_add_another: bool = False,
+    continuing: bool = False,
 ) -> vol.Schema:
-    """Build the add/edit favorite form schema (suggested_value allows clearing logo)."""
+    """Build the add/edit favorite form schema (suggested_value allows clearing logo).
+
+    The follow-up form after "Add another" makes name and channel optional, so it
+    can be submitted blank to save the session's favorites and finish.
+    """
+    key = vol.Optional if continuing else vol.Required
     fields: dict[Any, Any] = {
-        vol.Required(CONF_FAVORITE_NAME, description={"suggested_value": name}): str,
-        vol.Required(CONF_FAVORITE_CHANNEL, description={"suggested_value": channel}): str,
+        key(CONF_FAVORITE_NAME, description={"suggested_value": name}): str,
+        key(CONF_FAVORITE_CHANNEL, description={"suggested_value": channel}): str,
         vol.Optional(CONF_FAVORITE_LOGO, description={"suggested_value": logo}): str,
     }
-    if include_add_another:
-        fields[vol.Optional("add_another", default=False)] = bool
+    if include_add_another or continuing:
+        fields[vol.Optional("add_another", default=continuing)] = bool
     return vol.Schema(fields)
 
 
 def _validate_favorite_input(
     user_input: dict[str, Any],
+    *,
+    current_logo: str = "",
 ) -> tuple[str, str, str, dict[str, str]]:
-    """Validate favorite form fields and return (name, channel, logo, errors)."""
+    """Validate favorite form fields and return (name, channel, logo, errors).
+
+    current_logo is the logo being edited, accepted unchanged even if it's http://.
+    """
     errors: dict[str, str] = {}
     name = str(user_input.get(CONF_FAVORITE_NAME, "")).strip()
     raw_channel = str(user_input.get(CONF_FAVORITE_CHANNEL, "")).strip()
@@ -429,6 +468,12 @@ def _validate_favorite_input(
         logo = validate_logo(raw_logo)
     except ValueError:
         errors[CONF_FAVORITE_LOGO] = "invalid_logo"
+    else:
+        # Browsers block or upgrade http:// images on an HTTPS dashboard (e.g.
+        # remote access). Saved favorites with http:// logos still load, since
+        # dropping them would delete their buttons.
+        if logo.lower().startswith("http://") and logo != current_logo:
+            errors[CONF_FAVORITE_LOGO] = "insecure_logo"
 
     return name, channel, logo, errors
 
@@ -441,6 +486,7 @@ class TivoOptionsFlow(OptionsFlow):
         self._editing_id: str | None = None
         self._importable_channels: dict[str, MindChannel] = {}
         self._logo_matches: dict[str, LogoMatch] = {}
+        self._added_count = 0
 
     def _mind_client(self) -> TivoMindClient | None:
         """Return the connected Mind WS client if available on this entry."""
@@ -641,10 +687,8 @@ class TivoOptionsFlow(OptionsFlow):
                     Favorite(id=uuid4().hex, name=name, channel=channel, logo=logo)
                 )
                 if user_input.get("add_another"):
-                    return self.async_show_form(
-                        step_id="add_favorite",
-                        data_schema=_favorite_form_schema(include_add_another=True),
-                    )
+                    self._added_count += 1
+                    return self._show_add_another_form()
                 return self._save_favorites(favorites)
 
             return self.async_show_form(
@@ -662,6 +706,48 @@ class TivoOptionsFlow(OptionsFlow):
             step_id="add_favorite",
             data_schema=_favorite_form_schema(include_add_another=True),
         )
+
+    def _show_add_another_form(
+        self,
+        user_input: dict[str, Any] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> ConfigFlowResult:
+        values = user_input or {}
+        return self.async_show_form(
+            step_id="add_another_favorite",
+            data_schema=_favorite_form_schema(
+                name=str(values.get(CONF_FAVORITE_NAME, "")),
+                channel=str(values.get(CONF_FAVORITE_CHANNEL, "")),
+                logo=str(values.get(CONF_FAVORITE_LOGO, "")),
+                continuing=True,
+            ),
+            description_placeholders={"count": str(self._added_count)},
+            errors=errors or {},
+        )
+
+    async def async_step_add_another_favorite(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Keep adding favorites; a blank name and channel saves and finishes."""
+        favorites = self._load_favorites()
+        if user_input is None:
+            return self._show_add_another_form()
+
+        if not any(
+            str(user_input.get(field, "")).strip()
+            for field in (CONF_FAVORITE_NAME, CONF_FAVORITE_CHANNEL, CONF_FAVORITE_LOGO)
+        ):
+            return self._save_favorites(favorites)
+
+        name, channel, logo, errors = _validate_favorite_input(user_input)
+        if errors:
+            return self._show_add_another_form(user_input, errors)
+
+        favorites.append(Favorite(id=uuid4().hex, name=name, channel=channel, logo=logo))
+        self._added_count += 1
+        if user_input.get("add_another"):
+            return self._show_add_another_form()
+        return self._save_favorites(favorites)
 
     async def async_step_edit_favorite(
         self, user_input: dict[str, Any] | None = None
@@ -699,7 +785,9 @@ class TivoOptionsFlow(OptionsFlow):
             return await self.async_step_init()
 
         if user_input is not None:
-            name, channel, logo, errors = _validate_favorite_input(user_input)
+            name, channel, logo, errors = _validate_favorite_input(
+                user_input, current_logo=current.logo
+            )
             if not errors:
                 updated = [
                     Favorite(id=f.id, name=name, channel=channel, logo=logo)

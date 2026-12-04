@@ -987,3 +987,69 @@ async def test_collection_image_resolution_filtering_and_caching() -> None:
         assert client.state.current_program.image_url == expected
     finally:
         await client.stop()
+
+
+async def test_collection_image_cancel_and_error_paths() -> None:
+    """A cancelled lookup releases its waiters and command errors are cached (review finding 17)."""
+    base_handler = _default_rpc_handler()
+    collection_calls: list[str] = []
+
+    def _handler(
+        headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket
+    ) -> dict[str, Any] | None:
+        if headers.get("RequestType") == "collectionSearch":
+            cid = str(body.get("collectionId", ""))
+            collection_calls.append(cid)
+            if cid == "tivo:cl.slow":
+                return None  # never answered
+            return {"type": "error", "code": "notFound", "text": "no such collection"}
+        return base_handler(headers, body, ws)
+
+    ws = FakeWebSocket(_handler)
+    session = FakeSession([ws])
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+    try:
+        for _ in range(100):
+            if client.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert client.connected is True
+
+        # The owner of the in-flight lookup is cancelled; its waiter must still finish.
+        owner = asyncio.create_task(client.async_get_collection_image("tivo:cl.slow"))
+        await asyncio.sleep(0.01)
+        waiter = asyncio.create_task(client.async_get_collection_image("tivo:cl.slow"))
+        await asyncio.sleep(0.01)
+        owner.cancel()
+        assert await asyncio.wait_for(waiter, timeout=1) is None
+        assert "tivo:cl.slow" not in client._collection_image_inflight
+
+        # Cancellation isn't cached, so a later lookup retries.
+        retry = asyncio.create_task(client.async_get_collection_image("tivo:cl.slow"))
+        await asyncio.sleep(0.01)
+        assert collection_calls == ["tivo:cl.slow", "tivo:cl.slow"]
+        retry.cancel()
+
+        # A cancelled waiter doesn't cancel the shared lookup for the owner.
+        owner2 = asyncio.create_task(client.async_get_collection_image("tivo:cl.slow"))
+        await asyncio.sleep(0.01)
+        waiter2 = asyncio.create_task(client.async_get_collection_image("tivo:cl.slow"))
+        await asyncio.sleep(0.01)
+        waiter2.cancel()
+        await asyncio.sleep(0.01)
+        assert not owner2.done()
+        owner2.cancel()
+
+        # An error reply from the box is cached, so it isn't queried again.
+        assert await client.async_get_collection_image("tivo:cl.err") is None
+        assert await client.async_get_collection_image("tivo:cl.err") is None
+        assert collection_calls.count("tivo:cl.err") == 1
+    finally:
+        await client.stop()

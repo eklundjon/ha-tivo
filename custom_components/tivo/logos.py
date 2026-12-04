@@ -15,7 +15,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from PIL import Image, UnidentifiedImageError
 
-from .const import LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR, LOGO_CACHE_URL_BASE
+from .const import LOGO_CACHE_DIR_NAME, LOGO_CACHE_URL_BASE
 from .favorites import Favorite
 from .mind_client import MindChannel
 
@@ -31,12 +31,9 @@ _ICON_SIZE = 256
 _POLITE_DELAY_SECS = 0.1
 
 _IMAGE_EXTENSIONS = (".svg", ".png", ".jpg", ".jpeg", ".webp")
-_MIME_TO_EXT: dict[str, str] = {
-    "image/png": ".png",
-    "image/svg+xml": ".svg",
-    "image/jpeg": ".jpg",
-    "image/webp": ".webp",
-}
+# Raster only. SVGs can carry script and would be served unauthenticated from HA's
+# own origin, and every Commons thumbnail we request is a raster anyway.
+_RASTER_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 
 _TV_DESC_KEYWORDS = (
     "television",
@@ -97,6 +94,10 @@ _NETWORK_ALIASES: dict[str, str] = {
 
 _CALLSIGN_RE = re.compile(r"^[KW][A-Z]{2,3}(?:[- ]?(?:DT\d*|TV|CD\d*|LD\d*|HD))?$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+class WikimediaUnavailableError(Exception):
+    """Wikidata or Commons couldn't be reached (network error or timeout)."""
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,9 @@ async def _lookup_wikidata_logo(
             if resp.status != 200:
                 return None
             search_data = await resp.json()
-    except (aiohttp.ClientError, TimeoutError, ValueError):
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise WikimediaUnavailableError(str(err) or type(err).__name__) from err
+    except ValueError:
         return None
 
     ids = [
@@ -272,7 +275,9 @@ async def _lookup_wikidata_logo(
             if resp.status != 200:
                 return None
             ent_data = await resp.json()
-    except (aiohttp.ClientError, TimeoutError, ValueError):
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise WikimediaUnavailableError(str(err) or type(err).__name__) from err
+    except ValueError:
         return None
 
     entities = ent_data.get("entities") or {}
@@ -318,7 +323,9 @@ async def _resolve_commons_thumb_url(
             if resp.status != 200:
                 return None
             data = await resp.json()
-    except (aiohttp.ClientError, TimeoutError, ValueError):
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise WikimediaUnavailableError(str(err) or type(err).__name__) from err
+    except ValueError:
         return None
 
     pages = (data.get("query") or {}).get("pages") or {}
@@ -343,7 +350,12 @@ async def async_find_logos(
     favorites: list[Favorite],
     mind_channels_by_num: dict[str, MindChannel] | None = None,
 ) -> list[LogoMatch]:
-    """Find Wikimedia Commons logo candidates for favorites that don't yet have a logo."""
+    """Find Wikimedia Commons logo candidates for favorites that don't yet have a logo.
+
+    Stops at the first network error or timeout and returns what it has, since
+    each request can take the full timeout and this runs before the options form
+    renders (an install without internet would otherwise spin for minutes).
+    """
     channels = mind_channels_by_num or {}
     query_cache: dict[str, tuple[str, str, str] | None] = {}
     matches: list[LogoMatch] = []
@@ -356,7 +368,13 @@ async def async_find_logos(
         for query in candidates:
             key = query.casefold()
             if key not in query_cache:
-                query_cache[key] = await _lookup_wikidata_logo(session, query)
+                try:
+                    query_cache[key] = await _lookup_wikidata_logo(session, query)
+                except WikimediaUnavailableError as err:
+                    _LOGGER.warning(
+                        "Stopping channel logo lookup; Wikimedia is unreachable: %s", err
+                    )
+                    return matches
                 await asyncio.sleep(_POLITE_DELAY_SECS)
             if query_cache[key] is not None:
                 found = query_cache[key]
@@ -421,15 +439,14 @@ def normalize_logo_square_png(data: bytes) -> bytes | None:
     return out.getvalue()
 
 
-def _save_logo_file(target_dir: Path, stem: str, raw_ext: str, data: bytes) -> str:
+def _save_logo_file(target_dir: Path, stem: str, data: bytes) -> str | None:
+    """Normalize to a square PNG and save it, or return None if it doesn't decode."""
+    normalized = normalize_logo_square_png(data)
+    if normalized is None:
+        return None
     target_dir.mkdir(parents=True, exist_ok=True)
-    normalized = normalize_logo_square_png(data) if raw_ext != ".svg" else None
-    if normalized is not None:
-        filename = f"{stem}.png"
-        (target_dir / filename).write_bytes(normalized)
-        return filename
-    filename = f"{stem}{raw_ext}"
-    (target_dir / filename).write_bytes(data)
+    filename = f"{stem}.png"
+    (target_dir / filename).write_bytes(normalized)
     return filename
 
 
@@ -438,7 +455,7 @@ async def async_download_logo(
     session: aiohttp.ClientSession,
     match: LogoMatch,
 ) -> str | None:
-    """Download a matched Wikimedia logo once into config/tivo/logos/ and return /tivo/logos URL."""
+    """Download a matched logo once into config/.tivo_logos/ and return its /tivo/logos URL."""
     headers = {"User-Agent": _USER_AGENT}
     try:
         async with session.get(
@@ -455,28 +472,41 @@ async def async_download_logo(
                 )
                 return None
             content_type = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            ext = _MIME_TO_EXT.get(content_type)
-            if ext is None:
+            if content_type not in _RASTER_MIME_TYPES:
                 _LOGGER.debug(
                     "Unexpected Content-Type %r for Wikimedia logo %s",
                     content_type,
                     match.filename,
                 )
                 return None
-            data = await resp.read()
+            if (resp.content_length or 0) > _MAX_LOGO_BYTES:
+                return None
+            # Stream with a cap rather than read() whole, in case Content-Length
+            # is missing or wrong.
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in resp.content.iter_chunked(65536):
+                size += len(chunk)
+                if size > _MAX_LOGO_BYTES:
+                    return None
+                chunks.append(chunk)
+            data = b"".join(chunks)
     except (aiohttp.ClientError, TimeoutError, OSError) as err:
         _LOGGER.debug("Error downloading Wikimedia logo %s: %s", match.filename, err)
         return None
 
-    if not data or len(data) > _MAX_LOGO_BYTES:
+    if not data:
         return None
 
     stem = _safe_logo_stem(match)
-    target_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR))
+    target_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME))
     try:
-        filename = await hass.async_add_executor_job(_save_logo_file, target_dir, stem, ext, data)
+        filename = await hass.async_add_executor_job(_save_logo_file, target_dir, stem, data)
     except OSError as err:
         _LOGGER.warning("Failed to save channel logo %s: %s", target_dir / stem, err)
+        return None
+    if filename is None:
+        _LOGGER.debug("Wikimedia logo %s isn't a decodable image", match.filename)
         return None
 
     return f"{LOGO_CACHE_URL_BASE}/{filename}"

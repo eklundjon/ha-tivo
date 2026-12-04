@@ -13,6 +13,7 @@ from PIL import Image
 
 from custom_components.tivo.favorites import Favorite
 from custom_components.tivo.logos import (
+    _MAX_LOGO_BYTES,
     LogoMatch,
     _pick_current_p154_filename,
     async_download_logo,
@@ -25,6 +26,15 @@ from custom_components.tivo.logos import (
 from custom_components.tivo.mind_client import MindChannel
 
 
+class _FakeContent:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    async def iter_chunked(self, size: int) -> Any:
+        for start in range(0, len(self._body), size):
+            yield self._body[start : start + size]
+
+
 class _FakeResponse:
     def __init__(
         self,
@@ -33,11 +43,14 @@ class _FakeResponse:
         json_data: Any = None,
         body: bytes = b"",
         headers: dict[str, str] | None = None,
+        content_length: int | None = None,
     ) -> None:
         self.status = status
         self._json = json_data
         self._body = body
         self.headers = headers or {}
+        self.content = _FakeContent(body)
+        self.content_length = content_length
 
     async def __aenter__(self) -> _FakeResponse:
         return self
@@ -50,6 +63,12 @@ class _FakeResponse:
 
     async def read(self) -> bytes:
         return self._body
+
+
+def _png_bytes(size: tuple[int, int] = (64, 32)) -> bytes:
+    buf = BytesIO()
+    Image.new("RGBA", size, (10, 20, 30, 255)).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 class _FakeSession:
@@ -186,7 +205,7 @@ async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path
         if url == "https://thumb.wikimedia.org/fox_256.png":
             return _FakeResponse(
                 status=200,
-                body=b"\x89PNG\r\n\x1a\nfake-png",
+                body=_png_bytes(),
                 headers={"Content-Type": "image/png"},
             )
         return _FakeResponse(status=404)
@@ -208,7 +227,7 @@ async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path
     assert match.filename == "Fox logo 2019.svg"
     assert match.image_url == "https://thumb.wikimedia.org/fox_256.png"
 
-    # Download saves into config/tivo/logos/ and returns /tivo/logos/...
+    # Download saves into config/.tivo_logos/ and returns /tivo/logos/...
     with patch.object(
         hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
     ):
@@ -217,8 +236,9 @@ async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path
     assert local_url is not None
     assert local_url.startswith("/tivo/logos/ktbcdt_")
     assert local_url.endswith(".png")
-    saved_file = tmp_path / "tivo" / "logos" / Path(local_url).name
-    assert saved_file.read_bytes() == b"\x89PNG\r\n\x1a\nfake-png"
+    saved_file = tmp_path / ".tivo_logos" / Path(local_url).name
+    with Image.open(saved_file) as saved:
+        assert saved.size == (256, 256)
 
     # Download handles HTTP errors and bad MIME types cleanly.
     bad_match = LogoMatch("id1", "Bad", "5.1", "Bad", "bad.png", "https://thumb.wikimedia.org/404")
@@ -261,3 +281,48 @@ def test_normalize_logo_square_png_pads_wide_and_preserves_square() -> None:
 
     # Non-decodable bytes return None so raw fallback applies cleanly.
     assert normalize_logo_square_png(b"not an image") is None
+
+
+async def test_find_logos_stops_at_first_network_error() -> None:
+    """An unreachable Wikimedia ends the lookup after one request (review finding 18)."""
+
+    def _handler(_url: str, _kwargs: dict[str, Any]) -> _FakeResponse:
+        raise aiohttp.ClientConnectionError("no route to host")
+
+    session = _FakeSession(_handler)
+    favs = [Favorite(f"fav{i}", f"KAAA{i}", f"{i}.1", logo="") for i in range(2, 9)]
+    with patch("custom_components.tivo.logos._POLITE_DELAY_SECS", 0):
+        assert await async_find_logos(session, favs, {}) == []
+    assert len(session.calls) == 1
+
+
+async def test_download_rejects_svg_oversize_and_undecodable(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    """Only bounded, decodable raster images are cached (review finding 18)."""
+    responses = {
+        "https://x/svg": _FakeResponse(
+            body=b"<svg onload='alert(1)'/>", headers={"Content-Type": "image/svg+xml"}
+        ),
+        "https://x/declared-big": _FakeResponse(
+            body=_png_bytes(),
+            headers={"Content-Type": "image/png"},
+            content_length=_MAX_LOGO_BYTES + 1,
+        ),
+        "https://x/actually-big": _FakeResponse(
+            body=b"\0" * (_MAX_LOGO_BYTES + 1), headers={"Content-Type": "image/png"}
+        ),
+        "https://x/garbage": _FakeResponse(
+            body=b"\x89PNG not really", headers={"Content-Type": "image/png"}
+        ),
+    }
+    session = _FakeSession(lambda url, _kwargs: responses[url])
+
+    with patch.object(
+        hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
+    ):
+        for url in responses:
+            match = LogoMatch("fav1", "Fox 7", "7.1", "Fox", "f.svg", url)
+            assert await async_download_logo(hass, session, match) is None, url
+
+    assert not (tmp_path / ".tivo_logos").exists()
