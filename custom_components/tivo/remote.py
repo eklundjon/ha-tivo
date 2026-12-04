@@ -88,6 +88,10 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         self._assumed_on: bool = True
         self._last_status_seq: int = coordinator.data.status_seq
         self._last_mind_playback_type: str | None = None
+        # Set while turn_off runs: its IRCODE TIVO wakes a sleeping box first, and
+        # the resulting wake signals shouldn't flip the state on a second before
+        # STANDBY turns it off again.
+        self._powering_off = False
 
     def _active_mind_state(self) -> MindState | None:
         if self._mind_coordinator is None:
@@ -126,7 +130,12 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         data = self.coordinator.data
         if data.status_seq != self._last_status_seq:
             self._last_status_seq = data.status_seq
-            if data.connected and data.channel is not None and data.reason != "RECORDING":
+            if (
+                data.connected
+                and data.channel is not None
+                and data.reason != "RECORDING"
+                and not self._powering_off
+            ):
                 self._assumed_on = True
         super()._handle_coordinator_update()
 
@@ -143,7 +152,7 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         prev = self._last_mind_playback_type
         if playback_type != prev:
             self._last_mind_playback_type = playback_type
-            if playback_type in _AWAKE_MIND_PLAYBACK_TYPES:
+            if playback_type in _AWAKE_MIND_PLAYBACK_TYPES and not self._powering_off:
                 self._assumed_on = True
                 self.async_write_ha_state()
 
@@ -193,6 +202,14 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         ):
             return
 
+        self._powering_off = True
+        try:
+            await self._async_power_off(mind)
+        finally:
+            self._powering_off = False
+
+    async def _async_power_off(self, mind: MindState | None) -> None:
+        """Land on TiVo Central if needed, then send IRCODE STANDBY."""
         client = self.coordinator.client
         need_central = mind is None or mind.playback_type != "idle"
 
@@ -219,6 +236,10 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
         try:
             await client.send_ircode("STANDBY")
         except (TivoCommandError, TivoConnectionError) as err:
+            # IRCODE TIVO went through, so the box is awake on TiVo Central.
+            if need_central and not self._assumed_on:
+                self._assumed_on = True
+                self.async_write_ha_state()
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="command_failed",
