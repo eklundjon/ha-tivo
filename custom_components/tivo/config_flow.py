@@ -53,6 +53,7 @@ from .favorites import (
     parse_favorites,
     validate_logo,
 )
+from .identity import async_abort_discovery_flows, async_adopt_tsn, tsn_from_body_id
 from .logos import LogoMatch, async_download_logo, async_find_logos
 from .mind_client import (
     MindChannel,
@@ -92,14 +93,6 @@ def _friendly_model(raw_platform: str | None) -> str | None:
     if not raw_platform:
         return None
     return PLATFORM_MODELS.get(raw_platform, raw_platform)
-
-
-def _tsn_from_body_id(body_id: str | None) -> str | None:
-    """Return the TSN from a Mind bodyId ('tsn:<TSN>'), as Zeroconf's TSN reports it."""
-    if not body_id:
-        return None
-    tsn = body_id.removeprefix("tsn:").strip()
-    return tsn if tsn and tsn != "-" else None
 
 
 class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -151,7 +144,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         except Exception:
             _LOGGER.exception("Unexpected error validating Mind WS at %s", host)
             return {"base": "unknown"}
-        self._mind_tsn = _tsn_from_body_id(body_id)
+        self._mind_tsn = tsn_from_body_id(body_id)
         return {}
 
     def _async_update_and_abort(
@@ -161,6 +154,7 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         reason: str,
         title: str | None = None,
         data: dict[str, Any] | None = None,
+        unique_id: str | None = None,
     ) -> ConfigFlowResult:
         """Update an entry and make sure it reloads exactly once.
 
@@ -174,6 +168,8 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
             kwargs["title"] = title
         if data is not None:
             kwargs["data"] = data
+        if unique_id is not None:
+            kwargs["unique_id"] = unique_id
         changed = self.hass.config_entries.async_update_entry(entry, **kwargs)
         if not changed or not entry.update_listeners:
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
@@ -252,6 +248,16 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         if tsn:
             await self.async_set_unique_id(tsn)
             self._abort_if_unique_id_configured(updates=data)
+            # A box added by address without a MAK has no unique ID yet; it
+            # takes the TSN from this discovery.
+            for entry in self._async_current_entries(include_ignore=False):
+                if (
+                    entry.unique_id is None
+                    and entry.data.get(CONF_HOST) == host
+                    and entry.data.get(CONF_PORT, DEFAULT_PORT) == port
+                ):
+                    async_adopt_tsn(self.hass, entry, tsn, data, self.flow_id)
+                    return self.async_abort(reason="already_configured")
 
         # Avoid prompting for a box that was already added manually without a TSN.
         self._async_abort_entries_match({CONF_HOST: host, CONF_PORT: port})
@@ -272,6 +278,10 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         mak = ""
 
         if user_input is not None:
+            # The box may have been configured since this card appeared (e.g. an
+            # entry added by hostname learned its TSN); don't probe its busy port.
+            if self.unique_id is not None:
+                self._abort_if_unique_id_configured()
             name = user_input.get(CONF_NAME, "").strip() or default_name
             mak = str(user_input.get(CONF_MAK, "")).strip()
             errors = await self._async_validate_endpoint(host, port)
@@ -348,12 +358,25 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
                     new_data[CONF_MAK] = mak
                 else:
                     new_data.pop(CONF_MAK, None)
-                return self._async_update_and_abort(
+                # An entry added by address without one takes the TSN the MAK revealed.
+                unique_id: str | None = None
+                if self._mind_tsn and entry.unique_id is None:
+                    if self.hass.config_entries.async_entry_for_domain_unique_id(
+                        DOMAIN, self._mind_tsn
+                    ):
+                        return self.async_abort(reason="already_configured")
+                    unique_id = self._mind_tsn
+                    new_data[CONF_TSN] = self._mind_tsn
+                result = self._async_update_and_abort(
                     entry,
                     reason="reconfigure_successful",
                     title=name,
                     data=new_data,
+                    unique_id=unique_id,
                 )
+                if unique_id is not None:
+                    async_abort_discovery_flows(self.hass, unique_id)
+                return result
 
             return self.async_show_form(
                 step_id="reconfigure",

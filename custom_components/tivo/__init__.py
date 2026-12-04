@@ -34,8 +34,9 @@ from .const import (
 )
 from .coordinator import TivoCoordinator, TivoMindCoordinator
 from .entity import device_identifier
+from .identity import async_adopt_tsn, async_migrate_registries, tsn_from_body_id
 from .issues import async_clear_issue, async_track_connect_result
-from .mind_client import TivoMindClient
+from .mind_client import MindState, TivoMindClient
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -109,6 +110,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
     host: str = entry.data[CONF_HOST]
     port: int = entry.data.get(CONF_PORT, DEFAULT_PORT)
 
+    # Entries added by address that have since learned their TSN: move the registries.
+    async_migrate_registries(hass, entry)
+
     client = TivoClient(host, port)
     try:
         await client.start()
@@ -145,7 +149,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
             on_auth_error=lambda: entry.async_start_reauth(hass),
         )
         mind_coordinator = TivoMindCoordinator(hass, entry, mind_client)
-        mind_client.set_state_callback(mind_coordinator.handle_state_update)
+        if entry.unique_id is None:
+            # Added by address (e.g. in 0.5.0): take the TSN once Mind reports the bodyId.
+            def _on_mind_state(state: MindState) -> None:
+                mind_coordinator.handle_state_update(state)
+                if entry.unique_id is None and (tsn := tsn_from_body_id(state.body_id)):
+                    async_adopt_tsn(hass, entry, tsn)
+
+            mind_client.set_state_callback(_on_mind_state)
+        else:
+            mind_client.set_state_callback(mind_coordinator.handle_state_update)
         await mind_client.start()
 
     dr.async_get(hass).async_get_or_create(
