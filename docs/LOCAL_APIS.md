@@ -276,6 +276,15 @@ Keeping port `31339` as the zero-auth Phase 1 core (so users without a MAK still
 ## Open questions
 
 - **Model coverage for port `1502`:** confirmed only on Series 4 Premiere (`20.7.4d.RC15-746-2-746`). `lart2150/kmttg` added an opt-in port `1502` mode in its v2.12.0 pre-release (November 2026), with no model list; its only test capture is from a Bolt (`21.11.1.v22-USC-11-849`). Mind RPC itself is Series 4 and later, so Series 3 almost certainly lacks port `1502`. Roamio, Bolt, Edge, Mini and Virgin Media boxes are unverified. If a box refuses port `1502`, Phase 2 should degrade cleanly to port `31339` only (ADR-008).
-- **Auto-standby:** not seen yet. Left untouched on Live TV for 24 hours (2026-12-03 23:12 to 2026-12-04 15:12), the box never left `liveCache`. So either auto-standby is off on this box or it takes longer than a day. If it does happen, we expect it to look like any other entry into standby (`loopset` on port `1502`, nothing on port `31339`), but that's unconfirmed.
+- **Auto-standby:** TiVo's [Power Saving and Standby Modes](https://tivoidp.tivo.com/tivoCommunitySupport/s/article/Power-Saving-and-Standby-Modes?language=en_US) article lists Power Saving Settings for the Edge, Bolt, 4-tuner Roamio, Roamio Plus and Roamio Pro only, so not the Premiere (which fits the bench: left untouched on Live TV for 24 hours, 2026-12-03 23:12 to 2026-12-04 15:12, the Premiere never left `liveCache`). The setting is under Remote, CableCARD, & Devices > Power Saving Settings, with four levels:
+
+  | Level | Standby after inactivity | Records TiVo Suggestions |
+  |---|---|---|
+  | Off | never | yes |
+  | Low | 4 h | yes |
+  | Medium | 4 h | no |
+  | High | 2 h | no |
+
+  Unknown, and worth testing on one of those boxes: what the transition looks like on each port (we'd expect `loopset` on port `1502` and nothing on port `31339`, like any other entry into standby, which would leave a no-MAK setup's assumed state showing on), and whether commands over port `31339` or port `1502` count as activity and reset the timer.
 - **Direct channel tuning over Mind WS:** `keyEventSend` works for relative keys (`channelUp`, etc.), whereas port `31339` `SETCH` still handles direct atomic subchannel tuning (`7 1`) cleanly. Keeping `SETCH` on port `31339` and metadata/playback/recordings on port `1502` plays to each interface's strength.
 - **Standby detection:** confirmed on Series 4 Premiere that neither port `31339` nor port `1502` distinguishes standby from `loopset` submenus (see "Standby, power, and `uiNavigate` hazards" above). Unclear whether Roamio/Bolt/Edge firmware exposes any distinct standby indicator.
