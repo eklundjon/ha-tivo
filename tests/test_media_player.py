@@ -228,21 +228,12 @@ async def test_media_player_transport_and_source(
     )
     assert client.teleport.await_args_list == [call("GUIDE"), call("NOWPLAYING")]
 
-    # Selecting Live TV when already on Live TV is a no-op (avoids tuner swap).
+    # Without a MAK, the port-31339 channel stays latched through standby and menus,
+    # so Live TV always sends IRCODE LIVETV even though source reads "Live TV"
+    # (review finding 15).
     client.send_ircode.reset_mock()
     client.teleport.reset_mock()
-    await hass.services.async_call(
-        MP_DOMAIN,
-        SERVICE_SELECT_SOURCE,
-        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_INPUT_SOURCE: "Live TV"},
-        blocking=True,
-    )
-    client.send_ircode.assert_not_awaited()
-    client.teleport.assert_not_awaited()
-
-    # Selecting Live TV from idle/standby sends IRCODE LIVETV (wakes standby cleanly).
-    client._callback(TivoState(connected=True))
-    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).attributes["source"] == "Live TV"
     await hass.services.async_call(
         MP_DOMAIN,
         SERVICE_SELECT_SOURCE,
@@ -250,6 +241,7 @@ async def test_media_player_transport_and_source(
         blocking=True,
     )
     client.send_ircode.assert_awaited_once_with("LIVETV")
+    client.teleport.assert_not_awaited()
 
     # Unknown source -> translated ServiceValidationError.
     with pytest.raises(ServiceValidationError) as err:
@@ -279,6 +271,33 @@ async def test_media_player_transport_and_source(
             blocking=True,
         )
     assert err.value.translation_key == "command_failed"
+
+
+async def test_media_player_live_tv_source_with_mak(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """With a MAK, Live TV is skipped only when port 1502 confirms liveCache."""
+    _entry, client, mind = setup_integration_with_mak
+
+    # Mind reports liveCache: already on Live TV, so no key (avoids the tuner swap).
+    await hass.services.async_call(
+        MP_DOMAIN,
+        SERVICE_SELECT_SOURCE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_INPUT_SOURCE: "Live TV"},
+        blocking=True,
+    )
+    client.send_ircode.assert_not_awaited()
+
+    # Standby or a menu (loopset): IRCODE LIVETV wakes or switches to Live TV.
+    mind._callback(MindState(connected=True, playback_type="loopset"))
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        MP_DOMAIN,
+        SERVICE_SELECT_SOURCE,
+        {ATTR_ENTITY_ID: ENTITY_ID, ATTR_INPUT_SOURCE: "Live TV"},
+        blocking=True,
+    )
+    client.send_ircode.assert_awaited_once_with("LIVETV")
 
 
 async def test_media_player_play_media_channel_and_errors(

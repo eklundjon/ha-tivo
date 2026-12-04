@@ -385,7 +385,7 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
             ) from err
 
     async def async_select_source(self, source: str) -> None:
-        """Switch to a TiVo UI screen (no-op when already on Live TV)."""
+        """Switch to a TiVo UI screen (no-op when Mind WS confirms Live TV)."""
         screen = _TELEPORT_SOURCES.get(source)
         if screen is None:
             raise ServiceValidationError(
@@ -394,7 +394,12 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                 translation_placeholders={"source": source},
             )
         if source == "Live TV":
-            if self.source == "Live TV":
+            # IRCODE LIVETV wakes standby, unlike TELEPORT LIVETV, but swaps tuners
+            # when already on Live TV. Only port 1502 can tell us that: port 31339's
+            # last channel stays latched through standby and menus, so without a MAK
+            # always send the key.
+            mind = self._active_mind_state()
+            if mind is not None and mind.playback_type == "liveCache":
                 return
             await self._run_ircode("LIVETV")
             return
