@@ -146,14 +146,20 @@ class TivoConfigFlow(ConfigFlow, domain=DOMAIN):
         title: str | None = None,
         data: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Update an entry, letting its update listener reload it (or schedule if unloaded)."""
+        """Update an entry and make sure it reloads exactly once.
+
+        A real change goes through the entry's update listener. An unchanged update
+        (e.g. reauth re-entering the same MAK after a transient rejection, which
+        left the Mind client stopped) never calls listeners, so schedule the reload
+        directly, as HA's own async_update_reload_and_abort does by default.
+        """
         kwargs: dict[str, Any] = {}
         if title is not None:
             kwargs["title"] = title
         if data is not None:
             kwargs["data"] = data
-        self.hass.config_entries.async_update_entry(entry, **kwargs)
-        if not entry.update_listeners:
+        changed = self.hass.config_entries.async_update_entry(entry, **kwargs)
+        if not changed or not entry.update_listeners:
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_abort(reason=reason)
 

@@ -564,3 +564,51 @@ async def test_reauth_flow_updates_or_clears_mak(
     assert result2["reason"] == "reauth_successful"
     assert CONF_MAK not in entry.data
     assert entry.runtime_data.mind_client is None
+
+
+async def test_reauth_with_unchanged_mak_still_reloads_once(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Re-entering the same MAK restarts the stopped Mind client (review finding 16)."""
+    entry, client, mind_client = setup_integration_with_mak
+    starts_before = mind_client.start.await_count
+
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    flow_id = hass.config_entries.flow.async_progress_by_handler(DOMAIN)[0]["flow_id"]
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mind_client),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {CONF_MAK: entry.data[CONF_MAK]}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    # Exactly one reload: not zero (unchanged data skips listeners), not two.
+    assert mind_client.start.await_count == starts_before + 1
+
+    # A changed MAK reloads once too, via the update listener alone.
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    flow_id = hass.config_entries.flow.async_progress_by_handler(DOMAIN)[0]["flow_id"]
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.TivoClient", return_value=client),
+        patch("custom_components.tivo.TivoMindClient", return_value=mind_client),
+    ):
+        await hass.config_entries.flow.async_configure(flow_id, {CONF_MAK: "9876543210"})
+        await hass.async_block_till_done()
+
+    assert entry.data[CONF_MAK] == "9876543210"
+    assert mind_client.start.await_count == starts_before + 2
