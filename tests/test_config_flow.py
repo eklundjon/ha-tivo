@@ -18,6 +18,7 @@ from custom_components.tivo.const import (
     CONF_MODEL,
     CONF_SW_VERSION,
     CONF_TSN,
+    DEFAULT_NAME,
     DEFAULT_PORT,
     DOMAIN,
 )
@@ -176,6 +177,47 @@ async def test_zeroconf_discovery_and_confirm(hass: HomeAssistant) -> None:
         CONF_SW_VERSION: MOCK_SW_VERSION,
     }
     assert result["result"].unique_id == MOCK_TSN
+
+
+async def test_zeroconf_minimal_advert_confirmed_with_mak(hass: HomeAssistant) -> None:
+    """An advert with no platform or instance name falls back to defaults; a MAK is kept."""
+    bare = ZeroconfServiceInfo(
+        ip_address=ip_address(MOCK_HOST),
+        ip_addresses=[ip_address(MOCK_HOST)],
+        hostname="DVR-00A0.local.",
+        name="._tivo-remote._tcp.local.",
+        port=MOCK_PORT,
+        type="_tivo-remote._tcp.local.",
+        properties={"TSN": MOCK_TSN},
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_ZEROCONF}, data=bare
+    )
+    assert result["step_id"] == "zeroconf_confirm"
+    assert result["description_placeholders"]["model"] == "TiVo DVR"
+
+    with (
+        patch(
+            "custom_components.tivo.config_flow.validate_connection",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "custom_components.tivo.config_flow.validate_mind_connection",
+            new=AsyncMock(return_value=f"tsn:{MOCK_TSN}"),
+        ),
+        patch("custom_components.tivo.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_MAK: MOCK_MAK}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == DEFAULT_NAME
+    assert result["data"] == {
+        CONF_HOST: MOCK_HOST,
+        CONF_PORT: MOCK_PORT,
+        CONF_TSN: MOCK_TSN,
+        CONF_MAK: MOCK_MAK,
+    }
 
 
 async def test_zeroconf_updates_existing_ip_on_dhcp_change(
