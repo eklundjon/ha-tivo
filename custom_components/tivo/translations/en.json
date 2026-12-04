@@ -149,7 +149,8 @@
     "error": {
       "empty_name": "Enter a name for this favorite.",
       "invalid_channel": "Enter a valid channel number, e.g. 7.1 or 613.",
-      "invalid_logo": "Enter an http(s) URL, a /local/... path, or leave blank."
+      "invalid_logo": "Enter an https:// URL, a /local/... path, or leave blank.",
+      "insecure_logo": "Use an https:// URL or a /local/... path. http:// images don't load on HTTPS dashboards."
     },
     "abort": {
       "mind_unavailable": "TiVo Mind WebSocket (port 1502) is not connected right now.",

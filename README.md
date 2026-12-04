@@ -90,7 +90,7 @@ If you already standardize on [Nerwyn/universal-remote-card](https://github.com/
 
 ## Favorites (Options)
 
-Open **Configure** on the TiVo entry to import, add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`).
+Open **Configure** on the TiVo entry to import, add, edit, or remove favorite channels. Each favorite stores a **Name**, a **Channel** string (supporting OTA `major.minor` subchannels like `7.1` as well as single numbers like `613`), and an optional **Logo** (`https://...` URL or `/local/...` path under `config/www/`). Plain `http://` URLs are refused, since browsers block them on HTTPS dashboards.
 
 - **Import channels from TiVo** (when a MAK is configured): pulls your box's received OTA channel lineup via `channelSearch` (`7.1 - KTBCDT (Fox Affiliate)`, etc.) so you can check the channels you want in one pass, then edit names or fetch logos afterward.
 - **Fetch missing channel logos (Wikimedia):** looks up favorites that don't yet have a logo via Wikidata (`P154`) and Wikimedia Commons (using station callsigns and TiVo affiliate names when available), shows the matched filenames for review, and downloads 256 px PNGs once into `config/.tivo_logos/` (served from `/tivo/logos/...`, cleaned up automatically if you remove the integration) so dashboards serve them locally with no hotlinking and without touching `config/www/`.

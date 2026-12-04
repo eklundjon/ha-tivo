@@ -442,8 +442,13 @@ def _favorite_form_schema(
 
 def _validate_favorite_input(
     user_input: dict[str, Any],
+    *,
+    current_logo: str = "",
 ) -> tuple[str, str, str, dict[str, str]]:
-    """Validate favorite form fields and return (name, channel, logo, errors)."""
+    """Validate favorite form fields and return (name, channel, logo, errors).
+
+    current_logo is the logo being edited, accepted unchanged even if it's http://.
+    """
     errors: dict[str, str] = {}
     name = str(user_input.get(CONF_FAVORITE_NAME, "")).strip()
     raw_channel = str(user_input.get(CONF_FAVORITE_CHANNEL, "")).strip()
@@ -463,6 +468,12 @@ def _validate_favorite_input(
         logo = validate_logo(raw_logo)
     except ValueError:
         errors[CONF_FAVORITE_LOGO] = "invalid_logo"
+    else:
+        # Browsers block or upgrade http:// images on an HTTPS dashboard (e.g.
+        # remote access). Saved favorites with http:// logos still load, since
+        # dropping them would delete their buttons.
+        if logo.lower().startswith("http://") and logo != current_logo:
+            errors[CONF_FAVORITE_LOGO] = "insecure_logo"
 
     return name, channel, logo, errors
 
@@ -774,7 +785,9 @@ class TivoOptionsFlow(OptionsFlow):
             return await self.async_step_init()
 
         if user_input is not None:
-            name, channel, logo, errors = _validate_favorite_input(user_input)
+            name, channel, logo, errors = _validate_favorite_input(
+                user_input, current_logo=current.logo
+            )
             if not errors:
                 updated = [
                     Favorite(id=f.id, name=name, channel=channel, logo=logo)

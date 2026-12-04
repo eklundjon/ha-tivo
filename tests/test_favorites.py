@@ -174,6 +174,50 @@ async def test_options_add_another_blank_submit_saves(
     assert [f["name"] for f in entry.options[CONF_FAVORITES]] == ["ABC 7", "WGN"]
 
 
+async def test_options_rejects_new_http_logos(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """New http:// logos are refused; an existing one survives an edit unchanged."""
+    entry, _client = setup_integration
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            CONF_FAVORITES: [
+                {"id": "fav1", "name": "WLS", "channel": "7.1", "logo": "http://nas/wls.png"},
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "add_favorite"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "WGN", "channel": "9.1", "logo": "HTTP://nas/wgn.png"}
+    )
+    assert result["errors"] == {"logo": "insecure_logo"}
+    hass.config_entries.options.async_abort(result["flow_id"])
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "edit_favorite"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"favorite": "fav1"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "WLS", "channel": "7.1", "logo": "http://nas/other.png"}
+    )
+    assert result["errors"] == {"logo": "insecure_logo"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "WLS HD", "channel": "7.1", "logo": "http://nas/wls.png"}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_FAVORITES][0]["name"] == "WLS HD"
+    assert entry.options[CONF_FAVORITES][0]["logo"] == "http://nas/wls.png"
+
 async def test_options_edit_favorite_preserves_id(
     hass: HomeAssistant, setup_integration
 ) -> None:
