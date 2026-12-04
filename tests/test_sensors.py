@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -160,6 +166,8 @@ async def test_mind_dvr_sensors_and_enriched_recording_sensor(
     assert disk_state.attributes["unit_of_measurement"] == "%"
     assert disk_state.attributes["used_gb"] == 267.9
     assert disk_state.attributes["total_gb"] == 1922.7
+    disk_entry = er.async_get(hass).async_get(DISK_ENTITY_ID)
+    assert disk_entry.entity_category is EntityCategory.DIAGNOSTIC
 
     # Active & scheduled initially 0; binary sensor off
     assert hass.states.get(ACTIVE_REC_ENTITY_ID).state == "0"
