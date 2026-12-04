@@ -183,6 +183,9 @@
     "cannot_connect": {
       "message": "Could not connect to TiVo at {host}:{port}"
     },
+    "remote_control_refused": {
+      "message": "TiVo at {host}:{port} refused the connection; Network Remote Control may be turned off on the box"
+    },
     "device_busy": {
       "message": "TiVo at {host}:{port} closed the connection immediately; another client may be connected"
     },
@@ -203,6 +206,12 @@
     },
     "mind_unavailable": {
       "message": "TiVo Mind WebSocket (port 1502) is not configured or unavailable"
+    }
+  },
+  "issues": {
+    "network_remote_control_off": {
+      "title": "Network Remote Control is off on {name}",
+      "description": "The TiVo at {host} is on the network but refuses connections on port {port}, which it does when Network Remote Control is turned off. On the TiVo, go to *TiVo button → Settings & Messages → Settings → Remote, CableCARD, & Devices → Network Remote Control* and turn on **Allow Network Remote Control**. Home Assistant keeps retrying and reconnects on its own once it's on, and this issue clears.\n\nIf the TiVo's IP address changed, {host} may now belong to another device. Use **Reconfigure** on the TiVo's entry to enter its new address."
     }
   }
 }

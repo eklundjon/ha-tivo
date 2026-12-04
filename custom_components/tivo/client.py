@@ -33,6 +33,7 @@ type OpenConnectionFunc = Callable[
     [str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]
 ]
 type StateCallback = Callable[[TivoState], None]
+type ConnectResultCallback = Callable[[TivoConnectionError | None], None]
 
 
 class TivoError(Exception):
@@ -40,7 +41,16 @@ class TivoError(Exception):
 
 
 class TivoConnectionError(TivoError):
-    """Raised when connecting to or communicating with the TiVo fails."""
+    """Raised when connecting to or communicating with the TiVo fails.
+
+    `refused` is set when the box actively refused port 31339, which it does
+    when Network Remote Control is off. An unreachable box, and closed ports
+    other than 31339, time out instead (bench-tested on a TE4 box).
+    """
+
+    def __init__(self, message: str, *, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
 
 
 class TivoBusyError(TivoConnectionError):
@@ -190,6 +200,7 @@ class TivoClient:
         self._reply_queue: asyncio.Queue[str | None] | None = None
         self._stopping = False
         self._unavailable_logged = False
+        self._on_connect_result: ConnectResultCallback | None = None
         self._traffic: deque[str] = deque(maxlen=traffic_log_size)
         self._state = TivoState()
 
@@ -221,6 +232,10 @@ class TivoClient:
     def set_state_callback(self, callback: StateCallback | None) -> None:
         """Register or replace the state-change callback."""
         self._on_state_change = callback
+
+    def set_connect_result_callback(self, callback: ConnectResultCallback | None) -> None:
+        """Register a callback for each reconnect attempt: None on success, else the error."""
+        self._on_connect_result = callback
 
     async def start(self) -> None:
         """Connect to the TiVo and start the background reader/reconnect loop.
@@ -273,6 +288,12 @@ class TivoClient:
                 self._open_connection(self._host, self._port),
                 timeout=self._connect_timeout,
             )
+        except ConnectionRefusedError as err:
+            raise TivoConnectionError(
+                f"{self._host}:{self._port} refused the connection; "
+                "is Network Remote Control turned on?",
+                refused=True,
+            ) from err
         except (OSError, TimeoutError) as err:
             raise TivoConnectionError(
                 f"Cannot connect to {self._host}:{self._port}: {err}"
@@ -339,6 +360,8 @@ class TivoClient:
                     try:
                         await self._connect_once()
                     except TivoConnectionError as err:
+                        if self._on_connect_result is not None:
+                            self._on_connect_result(err)
                         if not self._unavailable_logged:
                             _LOGGER.warning(
                                 "TiVo at %s:%s unavailable: %s",
@@ -369,6 +392,8 @@ class TivoClient:
                         delay = min(delay * 2, self._reconnect_max_delay)
                         continue
 
+                    if self._on_connect_result is not None:
+                        self._on_connect_result(None)
                     if self._unavailable_logged:
                         _LOGGER.info(
                             "Reconnected to TiVo at %s:%s", self._host, self._port

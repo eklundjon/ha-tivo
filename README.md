@@ -215,6 +215,7 @@ actions:
 
 ## Troubleshooting
 
+- **"Network Remote Control is off" repair:** the box answered but refused port 31339, which it does when **Allow Network Remote Control** is off (see Requirements for where the setting lives). Home Assistant raises the repair after about 90 seconds of refusals, so a box that's still booting doesn't trip it. It keeps retrying, reconnects once the setting is back on, and clears the repair on its own. An unreachable or unplugged box times out instead and doesn't raise this repair.
 - **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It includes device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
 - **Debug log:**
 
