@@ -140,7 +140,7 @@ async def test_async_setup_registers_matching_static_and_extra_js(
     http_mock.async_register_static_paths.assert_awaited_once()
     registered = http_mock.async_register_static_paths.call_args.args[0]
     assert {cfg.url_path for cfg in registered} == {CARD_PATH, "/tivo/logos"}
-    assert (tmp_path / "tivo" / "logos").is_dir()
+    assert (tmp_path / ".tivo_logos").is_dir()
     extra_urls = [call.args[1] for call in add_js.call_args_list]
     assert extra_urls == [item["url"] for item in resources.async_items()]
     assert extra_urls[0].startswith(f"{CARD_PATH}?v=")
@@ -152,9 +152,13 @@ async def test_removing_last_entry_removes_card_resources(
 ) -> None:
     """Deleting the last TiVo config entry cleans up resources and cached logos."""
     await async_register_card_resources(hass, _urls("0.1.0"))
-    logo_file = tmp_path / "tivo" / "logos" / "fox.png"
+    logo_file = tmp_path / ".tivo_logos" / "fox.png"
     logo_file.parent.mkdir(parents=True)
     logo_file.write_bytes(b"png")
+    # A user's own config/tivo folder must survive removal (review finding 14).
+    user_file = tmp_path / "tivo" / "notes.txt"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text("mine")
     if another_box:
         MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.90"}).add_to_hass(hass)
     removed = MockConfigEntry(domain=DOMAIN, data={"host": "192.168.42.83"})
@@ -166,3 +170,35 @@ async def test_removing_last_entry_removes_card_resources(
 
     assert bool(_ours(resources)) is another_box
     assert logo_file.exists() is another_box
+    assert user_file.read_text() == "mine"
+
+
+@pytest.mark.parametrize("user_file_present", [False, True])
+async def test_async_setup_migrates_legacy_logo_cache(
+    hass: HomeAssistant, resources, monkeypatch, tmp_path: Path, user_file_present: bool
+) -> None:
+    """Logos cached by 0.5.0 in config/tivo/logos move to the new cache folder."""
+    monkeypatch.setattr(
+        hass, "http", MagicMock(async_register_static_paths=AsyncMock())
+    )
+    legacy = tmp_path / "tivo" / "logos"
+    legacy.mkdir(parents=True)
+    (legacy / "fox_fav1.png").write_bytes(b"png")
+    user_file = tmp_path / "tivo" / "notes.txt"
+    if user_file_present:
+        user_file.write_text("mine")
+
+    with (
+        patch.object(
+            hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
+        ),
+        patch("custom_components.tivo.add_extra_js_url"),
+    ):
+        assert await integration.async_setup(hass, {})
+
+    assert (tmp_path / ".tivo_logos" / "fox_fav1.png").read_bytes() == b"png"
+    assert not legacy.exists()
+    # config/tivo is removed only when nothing of the user's is left in it.
+    assert (tmp_path / "tivo").exists() is user_file_present
+    if user_file_present:
+        assert user_file.read_text() == "mine"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,7 +29,6 @@ from .const import (
     DEFAULT_PORT,
     DOMAIN,
     LOGO_CACHE_DIR_NAME,
-    LOGO_CACHE_SUBDIR,
     LOGO_CACHE_URL_BASE,
     PLATFORMS,
 )
@@ -54,14 +55,41 @@ class TivoRuntimeData:
 
 type TivoConfigEntry = ConfigEntry[TivoRuntimeData]
 
+_LOGGER = logging.getLogger(__name__)
+
+# 0.5.0 cached logos in config/tivo/logos; see const.LOGO_CACHE_DIR_NAME.
+_LEGACY_LOGO_DIR_PARTS = ("tivo", "logos")
+
+
+def _prepare_logo_dir(logo_dir: Path, legacy_dir: Path) -> None:
+    """Create the logo cache, moving in any logos cached by 0.5.0.
+
+    Favorites keep working because the /tivo/logos URL didn't change. The old
+    folders are removed only if empty, since config/tivo may hold the user's
+    own files.
+    """
+    logo_dir.mkdir(parents=True, exist_ok=True)
+    if not legacy_dir.is_dir():
+        return
+    for item in legacy_dir.iterdir():
+        target = logo_dir / item.name
+        if item.is_file() and not target.exists():
+            try:
+                shutil.move(item, target)
+            except OSError as err:
+                _LOGGER.warning("Couldn't move cached logo %s to %s: %s", item, target, err)
+    with suppress(OSError):
+        legacy_dir.rmdir()
+    with suppress(OSError):
+        legacy_dir.parent.rmdir()
+
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Register static card and logo cache paths and Lovelace resources at load."""
     base = Path(__file__).parent
-    logo_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR))
-    await hass.async_add_executor_job(
-        lambda: logo_dir.mkdir(parents=True, exist_ok=True)
-    )
+    logo_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME))
+    legacy_dir = Path(hass.config.path(*_LEGACY_LOGO_DIR_PARTS))
+    await hass.async_add_executor_job(_prepare_logo_dir, logo_dir, legacy_dir)
     await hass.http.async_register_static_paths(
         [StaticPathConfig(url, str(base / rel_path)) for url, rel_path in _CARDS]
         + [StaticPathConfig(LOGO_CACHE_URL_BASE, str(logo_dir), False)]

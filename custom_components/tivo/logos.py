@@ -15,7 +15,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from PIL import Image, UnidentifiedImageError
 
-from .const import LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR, LOGO_CACHE_URL_BASE
+from .const import LOGO_CACHE_DIR_NAME, LOGO_CACHE_URL_BASE
 from .favorites import Favorite
 from .mind_client import MindChannel
 
@@ -438,7 +438,7 @@ async def async_download_logo(
     session: aiohttp.ClientSession,
     match: LogoMatch,
 ) -> str | None:
-    """Download a matched Wikimedia logo once into config/tivo/logos/ and return /tivo/logos URL."""
+    """Download a matched logo once into config/.tivo_logos/ and return its /tivo/logos URL."""
     headers = {"User-Agent": _USER_AGENT}
     try:
         async with session.get(
@@ -472,7 +472,7 @@ async def async_download_logo(
         return None
 
     stem = _safe_logo_stem(match)
-    target_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME, LOGO_CACHE_SUBDIR))
+    target_dir = Path(hass.config.path(LOGO_CACHE_DIR_NAME))
     try:
         filename = await hass.async_add_executor_job(_save_logo_file, target_dir, stem, ext, data)
     except OSError as err:

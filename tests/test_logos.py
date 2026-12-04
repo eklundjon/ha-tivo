@@ -208,7 +208,7 @@ async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path
     assert match.filename == "Fox logo 2019.svg"
     assert match.image_url == "https://thumb.wikimedia.org/fox_256.png"
 
-    # Download saves into config/tivo/logos/ and returns /tivo/logos/...
+    # Download saves into config/.tivo_logos/ and returns /tivo/logos/...
     with patch.object(
         hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))
     ):
@@ -217,7 +217,7 @@ async def test_async_find_logos_and_download(hass: HomeAssistant, tmp_path: Path
     assert local_url is not None
     assert local_url.startswith("/tivo/logos/ktbcdt_")
     assert local_url.endswith(".png")
-    saved_file = tmp_path / "tivo" / "logos" / Path(local_url).name
+    saved_file = tmp_path / ".tivo_logos" / Path(local_url).name
     assert saved_file.read_bytes() == b"\x89PNG\r\n\x1a\nfake-png"
 
     # Download handles HTTP errors and bad MIME types cleanly.
