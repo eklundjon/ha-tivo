@@ -422,15 +422,21 @@ def _favorite_form_schema(
     channel: str = "",
     logo: str = "",
     include_add_another: bool = False,
+    continuing: bool = False,
 ) -> vol.Schema:
-    """Build the add/edit favorite form schema (suggested_value allows clearing logo)."""
+    """Build the add/edit favorite form schema (suggested_value allows clearing logo).
+
+    The follow-up form after "Add another" makes name and channel optional, so it
+    can be submitted blank to save the session's favorites and finish.
+    """
+    key = vol.Optional if continuing else vol.Required
     fields: dict[Any, Any] = {
-        vol.Required(CONF_FAVORITE_NAME, description={"suggested_value": name}): str,
-        vol.Required(CONF_FAVORITE_CHANNEL, description={"suggested_value": channel}): str,
+        key(CONF_FAVORITE_NAME, description={"suggested_value": name}): str,
+        key(CONF_FAVORITE_CHANNEL, description={"suggested_value": channel}): str,
         vol.Optional(CONF_FAVORITE_LOGO, description={"suggested_value": logo}): str,
     }
-    if include_add_another:
-        fields[vol.Optional("add_another", default=False)] = bool
+    if include_add_another or continuing:
+        fields[vol.Optional("add_another", default=continuing)] = bool
     return vol.Schema(fields)
 
 
@@ -469,6 +475,7 @@ class TivoOptionsFlow(OptionsFlow):
         self._editing_id: str | None = None
         self._importable_channels: dict[str, MindChannel] = {}
         self._logo_matches: dict[str, LogoMatch] = {}
+        self._added_count = 0
 
     def _mind_client(self) -> TivoMindClient | None:
         """Return the connected Mind WS client if available on this entry."""
@@ -669,10 +676,8 @@ class TivoOptionsFlow(OptionsFlow):
                     Favorite(id=uuid4().hex, name=name, channel=channel, logo=logo)
                 )
                 if user_input.get("add_another"):
-                    return self.async_show_form(
-                        step_id="add_favorite",
-                        data_schema=_favorite_form_schema(include_add_another=True),
-                    )
+                    self._added_count += 1
+                    return self._show_add_another_form()
                 return self._save_favorites(favorites)
 
             return self.async_show_form(
@@ -690,6 +695,48 @@ class TivoOptionsFlow(OptionsFlow):
             step_id="add_favorite",
             data_schema=_favorite_form_schema(include_add_another=True),
         )
+
+    def _show_add_another_form(
+        self,
+        user_input: dict[str, Any] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> ConfigFlowResult:
+        values = user_input or {}
+        return self.async_show_form(
+            step_id="add_another_favorite",
+            data_schema=_favorite_form_schema(
+                name=str(values.get(CONF_FAVORITE_NAME, "")),
+                channel=str(values.get(CONF_FAVORITE_CHANNEL, "")),
+                logo=str(values.get(CONF_FAVORITE_LOGO, "")),
+                continuing=True,
+            ),
+            description_placeholders={"count": str(self._added_count)},
+            errors=errors or {},
+        )
+
+    async def async_step_add_another_favorite(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Keep adding favorites; a blank name and channel saves and finishes."""
+        favorites = self._load_favorites()
+        if user_input is None:
+            return self._show_add_another_form()
+
+        if not any(
+            str(user_input.get(field, "")).strip()
+            for field in (CONF_FAVORITE_NAME, CONF_FAVORITE_CHANNEL, CONF_FAVORITE_LOGO)
+        ):
+            return self._save_favorites(favorites)
+
+        name, channel, logo, errors = _validate_favorite_input(user_input)
+        if errors:
+            return self._show_add_another_form(user_input, errors)
+
+        favorites.append(Favorite(id=uuid4().hex, name=name, channel=channel, logo=logo))
+        self._added_count += 1
+        if user_input.get("add_another"):
+            return self._show_add_another_form()
+        return self._save_favorites(favorites)
 
     async def async_step_edit_favorite(
         self, user_input: dict[str, Any] | None = None

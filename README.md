@@ -94,7 +94,7 @@ Open **Configure** on the TiVo entry to import, add, edit, or remove favorite ch
 
 - **Import channels from TiVo** (when a MAK is configured): pulls your box's received OTA channel lineup via `channelSearch` (`7.1 - KTBCDT (Fox Affiliate)`, etc.) so you can check the channels you want in one pass, then edit names or fetch logos afterward.
 - **Fetch missing channel logos (Wikimedia):** looks up favorites that don't yet have a logo via Wikidata (`P154`) and Wikimedia Commons (using station callsigns and TiVo affiliate names when available), shows the matched filenames for review, and downloads 256 px PNGs once into `config/.tivo_logos/` (served from `/tivo/logos/...`, cleaned up automatically if you remove the integration) so dashboards serve them locally with no hotlinking and without touching `config/www/`.
-- Check **Add another favorite after this one** to enter several channels manually in one pass.
+- Check **Add another favorite after this one** to enter several channels manually in one pass. Submit the next form with Name and Channel blank to save and finish.
 - Editing a favorite preserves its entity ID and lets you clear or swap its logo.
 - Removing favorites deletes their button entities from Home Assistant's entity registry on reload.
 - Channel logos are user-supplied (nothing is bundled in this repo). [tv-logo/tv-logos](https://github.com/tv-logo/tv-logos) has 512 px dark-optimized PNGs for most US affiliates; check its license before redistributing.

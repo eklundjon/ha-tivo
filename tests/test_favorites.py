@@ -107,7 +107,7 @@ async def test_options_add_favorites_and_add_another(
         "logo": "invalid_logo",
     }
 
-    # Add first favorite with add_another=True -> loops back to blank form.
+    # Add first favorite with add_another=True -> blank follow-up form.
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {
@@ -118,7 +118,8 @@ async def test_options_add_favorites_and_add_another(
         },
     )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "add_favorite"
+    assert result["step_id"] == "add_another_favorite"
+    assert result["description_placeholders"] == {"count": "1"}
 
     # Add second favorite with add_another=False -> persists both and reloads.
     result = await hass.config_entries.options.async_configure(
@@ -137,6 +138,40 @@ async def test_options_add_favorites_and_add_another(
     assert saved[1]["channel"] == "9.1"
     assert "logo" not in saved[1]
     assert saved[0]["id"] != saved[1]["id"]
+
+
+
+async def test_options_add_another_blank_submit_saves(
+    hass: HomeAssistant, setup_integration
+) -> None:
+    """The follow-up form validates entries and saves the session's favorites when blank."""
+    entry, _client = setup_integration
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "ABC 7", "channel": "7.1", "add_another": True}
+    )
+    assert result["step_id"] == "add_another_favorite"
+
+    # A half-filled entry is still validated, keeping what was typed.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "WGN", "add_another": True}
+    )
+    assert result["step_id"] == "add_another_favorite"
+    assert result["errors"] == {"channel": "invalid_channel"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "WGN", "channel": "9.1", "add_another": True}
+    )
+    assert result["step_id"] == "add_another_favorite"
+    assert result["description_placeholders"] == {"count": "2"}
+
+    # Blank submit (add_another still checked) saves both and finishes.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "  ", "channel": "", "add_another": True}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert [f["name"] for f in entry.options[CONF_FAVORITES]] == ["ABC 7", "WGN"]
 
 
 async def test_options_edit_favorite_preserves_id(
