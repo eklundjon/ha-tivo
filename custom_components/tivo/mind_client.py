@@ -1161,10 +1161,13 @@ class TivoMindClient:
 
         existing = self._collection_image_inflight.get(collection_id)
         if existing is not None:
-            return await existing
+            # Shield the shared future: a cancelled waiter must not cancel it for
+            # the owner and every other waiter.
+            return await asyncio.shield(existing)
 
         fut: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
         self._collection_image_inflight[collection_id] = fut
+        image_url: str | None = None
         try:
             resp = await self._call_checked(
                 "collectionSearch",
@@ -1174,24 +1177,30 @@ class TivoMindClient:
                     "levelOfDetail": "high",
                 },
             )
+            cols = resp.get("collection")
+            if isinstance(cols, list) and cols and isinstance(cols[0], dict):
+                image_url = _select_best_tivo_image(cols[0].get("image"))
+            self._cache_collection_image(collection_id, image_url)
+        except TivoMindCommandError:
+            # The box answered and said no; cache that so tuner and liveCache
+            # events don't retry the same failing lookup over and over.
+            self._cache_collection_image(collection_id, None)
         except TivoMindError:
+            # Connection trouble is transient; leave it uncached so a later
+            # caller can retry once reconnected.
+            pass
+        finally:
+            # Always release waiters, including when this caller is cancelled
+            # (e.g. stop() during a Media Browser thumbnail fetch).
             self._collection_image_inflight.pop(collection_id, None)
             if not fut.done():
-                fut.set_result(None)
-            return None
+                fut.set_result(image_url)
+        return image_url
 
-        image_url: str | None = None
-        cols = resp.get("collection")
-        if isinstance(cols, list) and cols and isinstance(cols[0], dict):
-            image_url = _select_best_tivo_image(cols[0].get("image"))
-
+    def _cache_collection_image(self, collection_id: str, image_url: str | None) -> None:
         if len(self._collection_images) >= _COLLECTION_IMAGE_CACHE_MAX:
             self._collection_images.pop(next(iter(self._collection_images)))
         self._collection_images[collection_id] = image_url
-        self._collection_image_inflight.pop(collection_id, None)
-        if not fut.done():
-            fut.set_result(image_url)
-        return image_url
 
     def _handle_playback_event(self, body: dict[str, Any]) -> None:
         if body.get("type") != "videoPlaybackInfoEvent":
