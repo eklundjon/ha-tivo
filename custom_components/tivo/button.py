@@ -48,6 +48,9 @@ async def async_setup_entry(
 class TivoFavoriteButton(TivoEntity, ButtonEntity):
     """Momentary button that tunes the TiVo to a configured favorite channel."""
 
+    # Named after the favorite (_attr_name); the key is for icons.json.
+    _attr_translation_key = "favorite"
+
     def __init__(
         self,
         coordinator: TivoCoordinator,
@@ -61,7 +64,6 @@ class TivoFavoriteButton(TivoEntity, ButtonEntity):
         )
         self._attr_name = favorite.name
         self._attr_entity_picture = favorite.logo or None
-        self._attr_icon = None if favorite.logo else "mdi:television-classic"
         self._attr_extra_state_attributes = {"channel": favorite.channel}
 
     async def async_press(self) -> None:

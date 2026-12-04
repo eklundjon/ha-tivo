@@ -87,7 +87,7 @@ async def test_channel_sensor_and_recording_binary_sensor(
         assert ch_state.attributes["reason"] == "RECORDING"
         assert ch_state.attributes["channel_name"] == "WGN"
         assert "entity_picture" not in ch_state.attributes
-        assert ch_state.attributes["icon"] == "mdi:television-box"
+        assert "icon" not in ch_state.attributes
         assert hass.states.get(RECORDING_ENTITY_ID).state == STATE_ON
 
         # Channel changes to a non-favorite channel.
@@ -128,7 +128,7 @@ async def test_sensors_unknown_before_first_ch_status(
         assert ch_state is not None
         assert ch_state.state == STATE_UNKNOWN
         assert "reason" not in ch_state.attributes
-        assert ch_state.attributes["icon"] == "mdi:television-box"
+        assert "icon" not in ch_state.attributes
 
         rec_state = hass.states.get(RECORDING_ENTITY_ID)
         assert rec_state is not None

@@ -70,7 +70,7 @@ async def test_favorite_buttons_created_with_logo_and_press(
         wgn_state = hass.states.get(wgn_id)
         assert wgn_state is not None
         assert "entity_picture" not in wgn_state.attributes
-        assert wgn_state.attributes["icon"] == "mdi:television-classic"
+        assert "icon" not in wgn_state.attributes  # from icons.json
         assert wgn_state.attributes["channel"] == "9.1"
 
         # Pressing tunes via client.tune_channel().

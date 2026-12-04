@@ -36,7 +36,6 @@ class TivoRecordingBinarySensor(TivoEntity, BinarySensorEntity):
     """True when Mind WS reports an active recording (or CH_STATUS fallback without Mind WS)."""
 
     _attr_translation_key = "recording"
-    _attr_icon = "mdi:record-rec"
 
     def __init__(
         self,

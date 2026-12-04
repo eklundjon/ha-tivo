@@ -91,11 +91,6 @@ class TivoChannelSensor(TivoEntity, SensorEntity):
         return fav.logo or None if fav is not None else None
 
     @property
-    def icon(self) -> str | None:
-        """Use a television icon when no favorite logo is active."""
-        return None if self.entity_picture else "mdi:television-box"
-
-    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose CH_STATUS reason, favorite name, and Mind WS program details."""
         attrs: dict[str, Any] = {}
@@ -126,7 +121,6 @@ class TivoDiskUsageSensor(TivoMindEntity, SensorEntity):
     _attr_translation_key = "disk_usage"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_icon = "mdi:harddisk"
 
     def __init__(
         self, coordinator: TivoMindCoordinator, entry: TivoConfigEntry
@@ -157,7 +151,6 @@ class TivoActiveRecordingsSensor(TivoMindEntity, SensorEntity):
 
     _attr_translation_key = "active_recordings"
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_icon = "mdi:record-circle-outline"
     _unrecorded_attributes = frozenset({"recordings"})
 
     def __init__(
@@ -192,7 +185,6 @@ class TivoScheduledRecordingsSensor(TivoMindEntity, SensorEntity):
 
     _attr_translation_key = "scheduled_recordings"
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_icon = "mdi:calendar-clock"
     _unrecorded_attributes = frozenset({"upcoming"})
 
     def __init__(
