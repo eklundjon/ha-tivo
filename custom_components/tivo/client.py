@@ -89,13 +89,36 @@ def _parse_error_line(line: str) -> tuple[str, str] | None:
     return None
 
 
+# Port 31339 has no ping, and the TiVo sends nothing while the channel doesn't
+# change, so a connection the box has forgotten (e.g. after the HA host's network
+# reset) looks healthy until TCP keepalive probes it. The OS default waits 2 h before
+# the first probe; probe after 60 s idle instead. A box that has forgotten the
+# connection answers the first probe with a reset; one that's gone silent is given
+# up on after 4 unanswered probes 15 s apart, about 2 minutes in all.
+_KEEPALIVE_IDLE = 60
+_KEEPALIVE_INTERVAL = 15
+_KEEPALIVE_COUNT = 4
+
+
 def _enable_tcp_keepalive(writer: asyncio.StreamWriter) -> None:
-    """Enable OS-level TCP keepalive so silent dead peers are eventually detected."""
+    """Enable TCP keepalive with short timers so a dead connection is noticed."""
     sock = writer.get_extra_info("socket")
     if sock is None:
         return
     with suppress(OSError):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    # Linux calls the idle time TCP_KEEPIDLE; macOS calls it TCP_KEEPALIVE.
+    idle_option = getattr(socket, "TCP_KEEPIDLE", None)
+    if idle_option is None:
+        idle_option = getattr(socket, "TCP_KEEPALIVE", None)
+    for option, value in (
+        (idle_option, _KEEPALIVE_IDLE),
+        (getattr(socket, "TCP_KEEPINTVL", None), _KEEPALIVE_INTERVAL),
+        (getattr(socket, "TCP_KEEPCNT", None), _KEEPALIVE_COUNT),
+    ):
+        if option is not None:
+            with suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
 def _validate_single_token(value: str, label: str) -> str:

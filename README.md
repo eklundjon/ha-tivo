@@ -130,7 +130,7 @@ data:
 `remote` exposes assumed-state discrete power (`remote.turn_on` / `remote.turn_off`, preserved across Home Assistant restarts):
 
 - **`remote.turn_on`:** sends `IRCODE TIVO` to wake the box to TiVo Central (skipped when Mind WebSocket already confirms the box is awake).
-- **`remote.turn_off`:** lands on TiVo Central via `IRCODE TIVO` (waiting for Mind WebSocket `idle`, or 3 s without a MAK) and then sends `IRCODE STANDBY`. Because TiVo's `STANDBY` key is a toggle, normalizing through TiVo Central puts the box into standby reliably from any state (and scheduled recordings keep running in standby).
+- **`remote.turn_off`:** lands on TiVo Central via `IRCODE TIVO` (waiting for Mind WebSocket `idle`, up to 3 s, or a fixed 2 s without a MAK) and then sends `IRCODE STANDBY`. Because TiVo's `STANDBY` key is a toggle, normalizing through TiVo Central puts the box into standby reliably from any state (and scheduled recordings keep running in standby).
 - **Assumed state:** neither port 31339 nor port 1502 can distinguish standby from submenus like Settings (`loopset`), so a physical-remote standby isn't visible until the next `turn_off`. Wakes via our own wake-capable commands (`TIVO`, `LIVETV`, channel tunes), live `CH_STATUS` pushes, or Mind WebSocket `idle`/`liveCache`/`recording` transitions flip state back to `on`. Without a MAK, a wake from the physical remote shows up only once the channel changes, because the box sends `CH_STATUS` on a channel change, not on a wake.
 
 ### Media player (`media_player.<name>`)

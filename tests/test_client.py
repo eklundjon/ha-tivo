@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from collections.abc import Callable
 from unittest.mock import MagicMock
 
@@ -16,6 +17,7 @@ from custom_components.tivo.client import (
     TivoCommandError,
     TivoConnectionError,
     TivoState,
+    _enable_tcp_keepalive,
     validate_connection,
 )
 
@@ -178,7 +180,7 @@ async def test_client_start_live_tv_and_unsolicited_updates() -> None:
     assert client.state.channel == "7.1"
     assert client.state.reason == "LOCAL"
     assert client.state.recording is False
-    sock.setsockopt.assert_called_once()
+    sock.setsockopt.assert_any_call(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
 
     # Feed fragmented CR-only chunk, COMMAND_TIMEOUT, and a CRLF RECORDING push.
     reader.feed_data(b"CH_STATUS 00")
@@ -842,3 +844,34 @@ async def test_refused_connection_is_flagged_and_reported() -> None:
     assert isinstance(results[0], TivoConnectionError)
     assert results[0].refused is True
     assert results[1] is None
+
+
+class _SocketWriter:
+    def __init__(self, sock: object) -> None:
+        self._sock = sock
+
+    def get_extra_info(self, name: str) -> object:
+        return self._sock if name == "socket" else None
+
+
+def test_keepalive_platform_differences(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linux's TCP_KEEPIDLE wins, missing options are skipped, and errors are ignored."""
+    monkeypatch.setattr(socket, "TCP_KEEPIDLE", 4, raising=False)
+    monkeypatch.setattr(socket, "TCP_KEEPALIVE", 16, raising=False)
+    monkeypatch.delattr(socket, "TCP_KEEPCNT", raising=False)
+    sock = MagicMock()
+    _enable_tcp_keepalive(_SocketWriter(sock))  # type: ignore[arg-type]
+    set_options = [c.args[1] for c in sock.setsockopt.call_args_list]
+    assert set_options == [socket.SO_KEEPALIVE, 4, socket.TCP_KEEPINTVL]
+
+    monkeypatch.delattr(socket, "TCP_KEEPIDLE")
+    sock = MagicMock()
+    _enable_tcp_keepalive(_SocketWriter(sock))  # type: ignore[arg-type]
+    assert [c.args[1] for c in sock.setsockopt.call_args_list][1] == 16
+
+    sock = MagicMock()
+    sock.setsockopt.side_effect = OSError("not supported")
+    _enable_tcp_keepalive(_SocketWriter(sock))  # type: ignore[arg-type]
+    assert sock.setsockopt.call_count == 3
+
+    _enable_tcp_keepalive(_SocketWriter(None))  # type: ignore[arg-type]

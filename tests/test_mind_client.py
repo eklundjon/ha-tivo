@@ -67,6 +67,7 @@ class FakeWebSocket:
         self._incoming: asyncio.Queue[FakeWSMessage] = asyncio.Queue()
         self.sent: list[tuple[dict[str, str], dict[str, Any]]] = []
         self.closed = False
+        self.close_code: int | None = None
         self._exception: Exception | None = None
 
     def push_text(self, text: str) -> None:
@@ -772,6 +773,48 @@ async def test_mind_client_unexpected_loop_error_reconnects(
             await client.stop()
 
     assert "Unexpected error in TiVo Mind WebSocket loop" in caplog.text
+
+
+async def test_mind_client_logs_why_a_session_ended(caplog: pytest.LogCaptureFixture) -> None:
+    """Errors, closing frames and clean closes end the session with a debug line each."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.tivo.mind_client")
+    sockets = [FakeWebSocket(_default_rpc_handler()) for _ in range(4)]
+    session = FakeSession(list(sockets))
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        reconnect_max_delay=0.02,
+        periodic_refresh_interval=0,
+    )
+
+    async def _connected_on(n: int) -> None:
+        for _ in range(200):
+            if len(session.connect_calls) >= n and client.connected:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"never connected on socket {n}")
+
+    await client.start()
+    try:
+        await _connected_on(1)
+        sockets[0]._incoming.put_nowait(
+            FakeWSMessage(aiohttp.WSMsgType.ERROR, ConnectionResetError("reset by peer"))
+        )
+        await _connected_on(2)
+        assert "WebSocket error at 192.168.42.83:1502: reset by peer" in caplog.text
+
+        sockets[1]._incoming.put_nowait(FakeWSMessage(aiohttp.WSMsgType.CLOSING, None))
+        await _connected_on(3)
+
+        sockets[2].close_code = 1006
+        sockets[2].push_close()
+        await _connected_on(4)
+        assert "closed (code 1006, no error); reconnecting" in caplog.text
+        assert caplog.text.count("; reconnecting") == 3
+    finally:
+        await client.stop()
 
 
 def test_playback_event_coalescing_and_immediate_triggers() -> None:
