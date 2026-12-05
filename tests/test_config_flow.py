@@ -22,7 +22,11 @@ from custom_components.tivo.const import (
     DEFAULT_PORT,
     DOMAIN,
 )
-from custom_components.tivo.mind_client import TivoMindAuthError, TivoMindConnectionError
+from custom_components.tivo.mind_client import (
+    TivoMindAuthError,
+    TivoMindConnectionError,
+    TivoMindUnsupportedError,
+)
 
 from .conftest import (
     MOCK_HOST,
@@ -438,7 +442,8 @@ async def test_user_flow_with_mak_validation_and_errors(hass: HomeAssistant) -> 
 
     for exc, expected_field, expected_err in (
         (TivoMindAuthError("bad"), CONF_MAK, "invalid_mak"),
-        (TivoMindConnectionError("refused"), CONF_MAK, "mind_cannot_connect"),
+        (TivoMindConnectionError("timed out"), CONF_MAK, "mind_cannot_connect"),
+        (TivoMindUnsupportedError("refused"), CONF_MAK, "mind_unsupported"),
         (RuntimeError("boom"), "base", "unknown"),
     ):
         with (

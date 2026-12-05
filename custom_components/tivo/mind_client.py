@@ -28,6 +28,9 @@ _LOGGER = logging.getLogger(__name__)
 MIND_WS_SUBPROTOCOL = "com.tivo.mindrpc.2"
 MIND_SCHEMA_DEFAULT = 17
 MIND_SCHEMA_FALLBACK = 14
+# bodyConfig carries maxMindVersion only when asked at schema 19 or later (17 and 18
+# leave it out); a Series 4 Premiere answers 25 there, and refuses 26 and up.
+MIND_SCHEMA_VERSION_QUERY = 19
 
 type MindStateCallback = Callable[[MindState], None]
 
@@ -42,6 +45,14 @@ class TivoMindAuthError(TivoMindError):
 
 class TivoMindConnectionError(TivoMindError):
     """Raised when connecting to or communicating over port 1502 fails."""
+
+
+class TivoMindUnsupportedError(TivoMindConnectionError):
+    """Raised when port 1502 refuses the connection or isn't a Mind WebSocket.
+
+    Only meaningful when the box is otherwise reachable (e.g. port 31339 just
+    answered): then it means the box doesn't offer the Mind service.
+    """
 
 
 class TivoMindCommandError(TivoMindError):
@@ -148,6 +159,28 @@ class MindPlaybackInfo:
     updated_at: datetime
 
 
+def mind_error_kind(err: BaseException) -> str:
+    """Classify a Mind connection failure for diagnostics (never includes the host)."""
+    if isinstance(err, TivoMindAuthError):
+        return "auth_rejected"
+    if isinstance(err, TivoMindUnsupportedError):
+        return "unsupported"
+    if isinstance(err, aiohttp.WSServerHandshakeError):
+        return "handshake_failed"
+    if isinstance(err, ConnectionRefusedError) or (
+        isinstance(err, aiohttp.ClientConnectorError)
+        and isinstance(err.os_error, ConnectionRefusedError)
+    ):
+        return "refused"
+    if isinstance(err, TimeoutError):
+        return "timeout"
+    if isinstance(err, TivoMindCommandError):
+        return "command_error"
+    if err.__cause__ is not None and err.__cause__ is not err:
+        return mind_error_kind(err.__cause__)
+    return "connection_error"
+
+
 @dataclass(frozen=True)
 class MindState:
     """Snapshot of all Mind WebSocket enrichment state for a TiVo DVR."""
@@ -165,6 +198,9 @@ class MindState:
     playback: MindPlaybackInfo | None = None
     in_progress: tuple[MindRecording, ...] = ()
     scheduled: tuple[MindRecording, ...] = ()
+    schema_version: int | None = None
+    max_mind_version: int | None = None
+    last_error: str | None = None
 
     @property
     def disk_usage_percent(self) -> float | None:
@@ -571,9 +607,35 @@ async def validate_mind_connection(
     except TivoMindAuthError:
         raise
     except (aiohttp.ClientError, TimeoutError, OSError, TivoMindConnectionError) as err:
+        if mind_error_kind(err) in ("refused", "handshake_failed"):
+            raise TivoMindUnsupportedError(
+                f"TiVo at {host}:{port} doesn't offer the Mind WebSocket: {err}"
+            ) from err
         raise TivoMindConnectionError(
             f"Could not connect to TiVo Mind WebSocket at {host}:{port}: {err}"
         ) from err
+
+
+async def probe_mind_port(
+    session: aiohttp.ClientSession,
+    host: str,
+    port: int = DEFAULT_MIND_PORT,
+    *,
+    wait_seconds: float = 3.0,
+) -> str:
+    """Open and close a Mind WebSocket without authenticating; return what happened.
+
+    "open" means the box completed the WebSocket handshake on port 1502; anything
+    else is a mind_error_kind() value. Sends no MAK.
+    """
+    try:
+        async with (
+            asyncio.timeout(wait_seconds),
+            session.ws_connect(f"ws://{host}:{port}/", protocols=(MIND_WS_SUBPROTOCOL,)),
+        ):
+            return "open"
+    except (aiohttp.ClientError, TimeoutError, OSError) as err:
+        return mind_error_kind(err)
 
 
 class TivoMindClient:
@@ -615,6 +677,7 @@ class TivoMindClient:
         self._playback_notify_interval = playback_notify_interval
 
         self._schema = MIND_SCHEMA_DEFAULT
+        self._max_version_queried = False
         self._session_id = random.randint(0x100000, 0x7FFFFFFF)
         self._rpc_id = 0
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -755,7 +818,7 @@ class TivoMindClient:
                     self._port,
                     err,
                 )
-                self._update_state(connected=False)
+                self._update_state(connected=False, last_error=mind_error_kind(err))
                 if self._on_auth_error is not None:
                     try:
                         self._on_auth_error()
@@ -773,6 +836,7 @@ class TivoMindClient:
                 TivoMindConnectionError,
                 TivoMindCommandError,
             ) as err:
+                self._update_state(notify=False, last_error=mind_error_kind(err))
                 if not self._unavailable_logged:
                     _LOGGER.warning(
                         "TiVo Mind WebSocket unavailable at %s:%s: %s",
@@ -841,7 +905,11 @@ class TivoMindClient:
             if _is_unsupported_schema(cfg_resp):
                 self._schema = MIND_SCHEMA_FALLBACK
                 cfg_resp = await self._call_raw("bodyConfigSearch", {"bodyId": "-"})
+            self._update_state(
+                notify=False, schema_version=self._schema, last_error=None
+            )
             self._apply_body_config(cfg_resp, connected=True)
+            await self._query_max_mind_version()
 
             if self._unavailable_logged:
                 _LOGGER.info(
@@ -886,6 +954,28 @@ class TivoMindClient:
                 reader_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await reader_task
+
+    async def _query_max_mind_version(self) -> None:
+        """Ask once for the newest schema the box accepts, for diagnostics.
+
+        Skipped on a box that needed the schema 14 fallback, since it won't take 19.
+        Fail-open: a refusal or timeout just leaves max_mind_version unset.
+        """
+        if self._max_version_queried or self._schema < MIND_SCHEMA_DEFAULT:
+            return
+        self._max_version_queried = True
+        try:
+            resp = await self._call_raw(
+                "bodyConfigSearch", {"bodyId": "-"}, schema=MIND_SCHEMA_VERSION_QUERY
+            )
+        except TivoMindError as err:
+            _LOGGER.debug("TiVo Mind maxMindVersion query failed: %s", err)
+            return
+        configs = resp.get("bodyConfig")
+        if isinstance(configs, list) and configs and isinstance(configs[0], dict):
+            version = _safe_int(configs[0].get("maxMindVersion"))
+            if version is not None:
+                self._update_state(max_mind_version=version)
 
     async def _reader_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         async for msg in ws:
@@ -937,6 +1027,7 @@ class TivoMindClient:
         payload: dict[str, Any],
         *,
         monitor: bool = False,
+        schema: int | None = None,
     ) -> dict[str, Any]:
         ws = self._ws
         if ws is None or ws.closed:
@@ -956,7 +1047,7 @@ class TivoMindClient:
             rpc_id,
             request_type,
             payload,
-            schema=self._schema,
+            schema=self._schema if schema is None else schema,
             session_id=self._session_id,
             monitor=monitor,
         )
