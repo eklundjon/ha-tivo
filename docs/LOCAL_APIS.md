@@ -2,7 +2,7 @@
 
 Empirical reference for the local network interfaces exposed by a TiVo Series 4 (Premiere) running OTA firmware `20.7.4d.RC15-746-2-746` (`mindversion=7/25`), verified live in December 2026. It should be useful for anyone extending `ha-tivo` past Phase 1 or debugging local TiVo automation without cloud dependencies.
 
-*Note:* Everything below was confirmed directly against one Series 4 Premiere (OTA, 2 tuners). Roamio, Bolt, and Edge share the same protocols, though schema ceilings (`maxMindVersion`), tuner counts, and channel-number formatting vary by model and cable/Virgin lineup.
+*Note:* Everything below was confirmed directly against one Series 4 Premiere (OTA, 2 tuners). Roamio, Bolt, and Edge are expected to share the same protocols (unverified for port `1502`), though schema ceilings (`maxMindVersion`), tuner counts, and channel-number formatting vary by model and cable/Virgin lineup.
 
 ---
 
@@ -61,7 +61,7 @@ X-ApplicationSessionId: 0x<hex>\r\n
 - `<header_bytes>` is the UTF-8 byte length of the header block **plus 2** (counting the separating `\r\n`).
 - `<body_bytes>` is the UTF-8 byte length of the JSON body.
 - Responses arrive as `MRPC/2` text frames with `Type: response`, `RpcId: <id>`, `Content-Type: application/json`, and `IsFinal: true|false`. Split on the first `\r\n\r\n` only (JSON bodies may contain newlines).
-- **Schema versions (verified on `20.7.4d`, `mindversion=7/25`):** `14`, `17`, and `25` all succeed; `26` and above return `{"type": "error", "code": "routingError", "text": "Unsupported schema version"}`. Using `17` (matching `kmttg`) avoids newer-grammar behavior changes while supporting every operation below.
+- **Schema versions (verified on `20.7.4d`, `mindversion=7/25`):** `14`, `17`, and `25` all succeed; `26` and above return `{"type": "error", "code": "routingError", "text": "Unsupported schema version"}`. Using `17` (matching `kmttg`) avoids newer-grammar behavior changes while supporting every operation below. `bodyConfigSearch` reports the ceiling itself as `maxMindVersion` (`25` here, matching mDNS), but only when asked at schema `19` or later: at `17` and `18` the field is simply missing, which `kmttg`'s `MindVersionQuery` also notes (a Bolt on `21.11.1` answers `42`). The integration asks at `19` once, the first time it connects after loading, and reports the answer in diagnostics.
 - **Partner identity:** port `1502` runs under `PartnerId 3787`. Unknown or unauthorized operations return `{"type": "error", "code": "routingError", "text": "PartnerId 3787 does not have access to operation <op>."}`.
 
 ### Authentication (`bodyAuthenticate`)

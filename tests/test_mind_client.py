@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 from typing import Any
+from unittest.mock import MagicMock
 
 import aiohttp
 import pytest
 
 from custom_components.tivo.mind_client import (
     MIND_SCHEMA_FALLBACK,
+    MIND_SCHEMA_VERSION_QUERY,
     MindPlaybackInfo,
     MindProgram,
     MindRecording,
@@ -21,6 +23,7 @@ from custom_components.tivo.mind_client import (
     TivoMindClient,
     TivoMindCommandError,
     TivoMindConnectionError,
+    TivoMindUnsupportedError,
     _extract_image_url,
     _parse_folder_item,
     _parse_program,
@@ -30,6 +33,8 @@ from custom_components.tivo.mind_client import (
     _select_best_tivo_image,
     decode_mrpc_frame,
     encode_mrpc_frame,
+    mind_error_kind,
+    probe_mind_port,
     validate_mind_connection,
 )
 
@@ -184,17 +189,16 @@ def _default_rpc_handler(
                     "code": "routingError",
                     "text": "Unsupported schema version",
                 }
-            return {
-                "type": "bodyConfigList",
-                "bodyConfig": [
-                    {
-                        "bodyId": "tsn:7460000000000A0",
-                        "softwareVersion": "20.7.4d.RC15-746-2-746",
-                        "userDiskSize": "2000000000",
-                        "userDiskUsed": "500000000",
-                    }
-                ],
+            config: dict[str, Any] = {
+                "bodyId": "tsn:7460000000000A0",
+                "softwareVersion": "20.7.4d.RC15-746-2-746",
+                "userDiskSize": "2000000000",
+                "userDiskUsed": "500000000",
             }
+            # Like the Premiere: maxMindVersion only from schema 19 on.
+            if int(headers.get("SchemaVersion", "0")) >= MIND_SCHEMA_VERSION_QUERY:
+                config["maxMindVersion"] = 25
+            return {"type": "bodyConfigList", "bodyConfig": [config]}
 
         if req_type == "tunerStateEventRegister":
             return {
@@ -1376,3 +1380,184 @@ async def test_small_artwork_cache_eviction_and_empty_replies() -> None:
         assert len(_ws.sent) == sent
     finally:
         await client.stop()
+
+
+def _refused() -> aiohttp.ClientConnectorError:
+    return aiohttp.ClientConnectorError(MagicMock(), ConnectionRefusedError(61, "refused"))
+
+
+def _handshake_failed() -> aiohttp.WSServerHandshakeError:
+    return aiohttp.WSServerHandshakeError(
+        MagicMock(), (), status=200, message="Invalid response status"
+    )
+
+
+def test_mind_error_kind_classifies_failures() -> None:
+    """Connection failures map to short, host-free kinds for diagnostics."""
+    assert mind_error_kind(TivoMindAuthError("bad")) == "auth_rejected"
+    assert mind_error_kind(TivoMindUnsupportedError("no")) == "unsupported"
+    assert mind_error_kind(_handshake_failed()) == "handshake_failed"
+    assert mind_error_kind(_refused()) == "refused"
+    assert mind_error_kind(ConnectionRefusedError()) == "refused"
+    assert mind_error_kind(TimeoutError()) == "timeout"
+    assert mind_error_kind(TivoMindCommandError("x", "y")) == "command_error"
+    assert mind_error_kind(aiohttp.ClientConnectionError("down")) == "connection_error"
+    wrapped = TivoMindConnectionError("request failed")
+    wrapped.__cause__ = TimeoutError()
+    assert mind_error_kind(wrapped) == "timeout"
+
+
+async def test_validate_mind_connection_reports_missing_mind_service() -> None:
+    """A refused port or a non-Mind handshake means the box doesn't offer port 1502."""
+    for err in (_refused(), _handshake_failed()):
+        with pytest.raises(TivoMindUnsupportedError):
+            await validate_mind_connection(FakeSession([err]), "192.168.42.83", "1234567890")
+
+    # A timeout stays a plain connection error: the box may just be slow.
+    with pytest.raises(TivoMindConnectionError) as exc_info:
+        await validate_mind_connection(
+            FakeSession([TimeoutError()]), "192.168.42.83", "1234567890"
+        )
+    assert not isinstance(exc_info.value, TivoMindUnsupportedError)
+
+
+async def test_probe_mind_port() -> None:
+    """The probe completes a bare handshake, sends nothing, and classifies failures."""
+    ws = FakeWebSocket()
+    session = FakeSession([ws])
+    assert await probe_mind_port(session, "192.168.42.83") == "open"
+    assert ws.sent == []
+    assert session.connect_calls[0]["protocols"] == ("com.tivo.mindrpc.2",)
+    assert await probe_mind_port(FakeSession([_refused()]), "192.168.42.83") == "refused"
+    assert await probe_mind_port(FakeSession([TimeoutError()]), "h") == "timeout"
+
+
+async def _wait_connected(client: TivoMindClient) -> None:
+    for _ in range(100):
+        if client.connected:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("Mind client never connected")
+
+
+async def test_mind_client_records_capabilities() -> None:
+    """The client records its schema, asks once for maxMindVersion, and clears errors."""
+    ws1 = FakeWebSocket(_default_rpc_handler())
+    ws2 = FakeWebSocket(_default_rpc_handler())
+    session = FakeSession([_refused(), ws1, ws2])
+    client = TivoMindClient(
+        session,
+        "192.168.42.83",
+        "1234567890",
+        reconnect_base_delay=0.01,
+        reconnect_max_delay=0.02,
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+    try:
+        await _wait_connected(client)
+        for _ in range(100):
+            if client.state.max_mind_version is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert client.state.schema_version == 17
+        assert client.state.max_mind_version == 25
+        assert client.state.last_error is None
+        version_queries = [
+            h for h, _ in ws1.sent
+            if h["RequestType"] == "bodyConfigSearch"
+            and h["SchemaVersion"] == str(MIND_SCHEMA_VERSION_QUERY)
+        ]
+        assert len(version_queries) == 1
+
+        # A reconnect doesn't ask again.
+        ws1.push_close()
+        for _ in range(100):
+            if len(session.connect_calls) >= 3 and client.connected:
+                break
+            await asyncio.sleep(0.01)
+        assert client.connected
+        assert not any(
+            h["SchemaVersion"] == str(MIND_SCHEMA_VERSION_QUERY) for h, _ in ws2.sent
+        )
+    finally:
+        await client.stop()
+
+
+async def test_mind_client_capabilities_on_fallback_and_failures() -> None:
+    """No version query on schema 14; a failed query is harmless; auth errors are kept."""
+    ws = FakeWebSocket(_default_rpc_handler(reject_schema_17=True))
+    client = TivoMindClient(
+        FakeSession([ws]), "192.168.42.83", "1234567890", periodic_refresh_interval=0
+    )
+    await client.start()
+    try:
+        await _wait_connected(client)
+        assert client.state.schema_version == MIND_SCHEMA_FALLBACK
+        assert client.state.max_mind_version is None
+        assert not any(h["SchemaVersion"] == "19" for h, _ in ws.sent)
+    finally:
+        await client.stop()
+
+    base = _default_rpc_handler()
+
+    def _no_version(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        if headers["RequestType"] == "bodyConfigSearch" and headers["SchemaVersion"] == "19":
+            return {"type": "error", "code": "routingError", "text": "Unsupported schema version"}
+        return base(headers, body, ws)
+
+    client = TivoMindClient(
+        FakeSession([FakeWebSocket(_no_version)]),
+        "192.168.42.83",
+        "1234567890",
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+    try:
+        await _wait_connected(client)
+        await asyncio.sleep(0.05)
+        assert client.connected
+        assert client.state.max_mind_version is None
+    finally:
+        await client.stop()
+
+    # The version query times out: logged at debug, session stays up.
+    def _silent_version(
+        headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket
+    ) -> Any:
+        if headers["RequestType"] == "bodyConfigSearch" and headers["SchemaVersion"] == "19":
+            return None
+        return base(headers, body, ws)
+
+    client = TivoMindClient(
+        FakeSession([FakeWebSocket(_silent_version)]),
+        "192.168.42.83",
+        "1234567890",
+        request_timeout=0.05,
+        periodic_refresh_interval=0,
+    )
+    await client.start()
+    try:
+        for _ in range(100):
+            if client._max_version_queried and client.connected:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        assert client.connected
+        assert client.state.max_mind_version is None
+    finally:
+        await client.stop()
+
+    bad = TivoMindClient(
+        FakeSession([FakeWebSocket(_default_rpc_handler(mak="9999999999"))]),
+        "192.168.42.83",
+        "1234567890",
+        periodic_refresh_interval=0,
+    )
+    await bad.start()
+    for _ in range(50):
+        if bad._runner_task is not None and bad._runner_task.done():
+            break
+        await asyncio.sleep(0.01)
+    assert bad.state.last_error == "auth_rejected"
+    await bad.stop()
