@@ -234,7 +234,7 @@ Key takeaways and guard rails:
   | 1.0 s | 4/4 | 4/4 | 3/3 |
   | 1.25-2.0 s | 6/6 | 6/6 | 3/3 |
 
-  So ~1 s is the floor, with no headroom. The integration's 3 s leaves room for a box that's busy (e.g. recording on both tuners), which these trials didn't cover.
+  So ~1 s is the floor, with no headroom. Without a MAK the integration waits 2 s, which leaves some room for a busy box (e.g. recording on both tuners), though these trials didn't cover one. With a MAK it waits for `idle` instead, up to 3 s.
 - **Connection lifetime:** a port `1502` connection with `multiple` subscriptions and the client's 30 s WebSocket heartbeat stayed open for 24 hours (2026-12-03 23:12 to 2026-12-04 15:12). It dropped twice, at 03:51 and 03:54, and reconnected and re-subscribed within 6 s each time. Both drops came from the test host (a Mac on Wi-Fi resetting its interface during an internet outage), not the TiVo. So the box doesn't reap idle sessions on any timescale that matters.
 - **Only navigate to verified `uiNavigate` URIs:** `uiDestinationInstanceSearch` advertises URIs for uninstalled apps, and navigating to an uninstalled destination (`x-tivo:classicui:photo`) hung the test Premiere until the hardware watchdog rebooted it (followed by a slow multi-cycle startup recovery). `showcase` and `showcasegrid` returned errors; other unverified destinations (`systeminfo`, `messages`, `troubleshooting`, `timechannel`) were not tested. Keep `ha-tivo` restricted to verified URIs (`x-tivo:classicui:playback`) and never expose an arbitrary `uiNavigate` URI service.
 

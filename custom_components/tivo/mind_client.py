@@ -889,11 +889,15 @@ class TivoMindClient:
 
     async def _reader_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         async for msg in ws:
-            if msg.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSING,
-                aiohttp.WSMsgType.ERROR,
-            ):
+            if msg.type is aiohttp.WSMsgType.ERROR:
+                _LOGGER.debug(
+                    "TiVo Mind WebSocket error at %s:%s: %s",
+                    self._host,
+                    self._port,
+                    msg.data,
+                )
+                break
+            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
                 break
             if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
                 continue
@@ -922,6 +926,16 @@ class TivoMindClient:
                         self._host,
                         self._port,
                     )
+
+        # aiohttp ends the iteration on a close frame or a missed heartbeat without
+        # raising, so the session would otherwise end (and reconnect) unlogged.
+        _LOGGER.debug(
+            "TiVo Mind WebSocket at %s:%s closed (code %s, %s); reconnecting",
+            self._host,
+            self._port,
+            ws.close_code,
+            ws.exception() or "no error",
+        )
 
     async def _periodic_refresh_loop(self) -> None:
         while not self._stopping and self.connected:

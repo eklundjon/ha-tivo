@@ -79,6 +79,8 @@ async def test_remote_turn_off_and_on_port_31339_only(
 
     assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
     mock_sleep.assert_awaited_once_with(TivoRemoteEntity._turn_off_settle_delay)
+    # The bench floor is ~1 s; anything near it loses STANDBY (docs/LOCAL_APIS.md).
+    assert TivoRemoteEntity._turn_off_settle_delay >= 1.5
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
     # Non-wake keys do not flip assumed state back on; wake-capable keys and STANDBY do.
@@ -192,7 +194,8 @@ async def test_remote_power_with_mind_ws_coordination(
     hass: HomeAssistant, setup_integration_with_mak
 ) -> None:
     """With Mind WS, turn_off waits on idle, skips when asleep, and wakes on transitions."""
-    _entry, client, mind_client = setup_integration_with_mak
+    entry, client, mind_client = setup_integration_with_mak
+    mind_coordinator = entry.runtime_data.mind_coordinator
 
     # Already awake on liveCache -> turn_on is a no-op (avoids jumping away from Live TV).
     await hass.services.async_call(
@@ -209,11 +212,19 @@ async def test_remote_power_with_mind_ws_coordination(
             mind_client._callback(MindState(connected=True, playback_type="idle"))
 
     client.send_ircode = AsyncMock(side_effect=_send_ircode)
-    await hass.services.async_call(
-        REMOTE_DOMAIN,
-        SERVICE_TURN_OFF,
-        {ATTR_ENTITY_ID: ENTITY_ID},
-        blocking=True,
+    with patch.object(
+        mind_coordinator,
+        "async_wait_for_playback_type",
+        wraps=mind_coordinator.async_wait_for_playback_type,
+    ) as wait_spy:
+        await hass.services.async_call(
+            REMOTE_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: ENTITY_ID},
+            blocking=True,
+        )
+    wait_spy.assert_awaited_once_with(
+        "idle", max_wait=TivoRemoteEntity._turn_off_idle_timeout
     )
     assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
     assert hass.states.get(ENTITY_ID).state == STATE_OFF

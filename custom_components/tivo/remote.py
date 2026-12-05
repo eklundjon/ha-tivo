@@ -48,8 +48,13 @@ _WAKE_IRCODES = frozenset({"TIVO", "LIVETV"})
 # ("loopset" occurs in both standby and submenus like Settings/To-Do.)
 _AWAKE_MIND_PLAYBACK_TYPES = frozenset({"idle", "liveCache", "recording"})
 
-# Delay after IRCODE TIVO before IRCODE STANDBY when waiting for TiVo Central to settle.
-_TURN_OFF_SETTLE_DELAY = 3.0
+# After IRCODE TIVO, the box needs ~1 s on TiVo Central before IRCODE STANDBY takes;
+# sent sooner, STANDBY is often lost (bench sweep in docs/LOCAL_APIS.md).
+# Without a MAK, wait a fixed 2 s, leaving room for a busy box.
+_TURN_OFF_SETTLE_DELAY = 2.0
+# With a MAK, wait for Mind's "idle" (TiVo Central) instead, which arrived 1.3-1.5 s
+# after TIVO on the bench, up to this long.
+_TURN_OFF_IDLE_TIMEOUT = 3.0
 
 
 async def async_setup_entry(
@@ -75,6 +80,7 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
     _attr_name = None
     _attr_assumed_state = True
     _turn_off_settle_delay: float = _TURN_OFF_SETTLE_DELAY
+    _turn_off_idle_timeout: float = _TURN_OFF_IDLE_TIMEOUT
 
     def __init__(
         self,
@@ -228,7 +234,7 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
 
             if mind is not None and self._mind_coordinator is not None:
                 await self._mind_coordinator.async_wait_for_playback_type(
-                    "idle", max_wait=self._turn_off_settle_delay
+                    "idle", max_wait=self._turn_off_idle_timeout
                 )
             elif self._turn_off_settle_delay > 0:
                 await asyncio.sleep(self._turn_off_settle_delay)
