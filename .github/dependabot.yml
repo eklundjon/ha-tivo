@@ -18,9 +18,11 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Python test dependencies: requirements_test.txt (ruff) and
-  # requirements_ha_latest.txt (PHACC). PHACC gets its own group so a Home
-  # Assistant bump that breaks something doesn't hold up ruff.
+  # Python test dependencies: requirements_test.txt (ruff, pytest-cov) and
+  # requirements_ha_latest.txt (pytest-homeassistant). The HA test package gets
+  # its own group so a Home Assistant bump that breaks something doesn't hold
+  # up ruff. The pattern is exact: `pytest-homeassistant*` would also match
+  # pytest-homeassistant-custom-component, which the minimum job still uses.
   #
   # Dependabot resolves with the Python in .python-version. Keep that file at
   # the "HA latest" job's Python.
@@ -33,6 +35,19 @@ updates:
       prefix: chore
     groups:
       home-assistant:
-        patterns: ["pytest-homeassistant-custom-component"]
+        patterns: ["pytest-homeassistant"]
       python:
         patterns: ["*"]
+    ignore:
+      # One bump PR per Home Assistant release (monthly) rather than one per
+      # patch release (roughly weekly). HA's calendar versions make
+      # 2026.12.0 → 2026.12.1 a semver patch, 2026.11 → 2026.12 a minor and
+      # 2026.12 → 2027.1 a major, so ignoring patches alone does it. Patch
+      # releases rarely break integrations, and the next monthly bump picks
+      # them up anyway.
+      #
+      # Name the update type rather than ignoring the dependency outright: an
+      # unqualified ignore would also suppress security update PRs.
+      - dependency-name: pytest-homeassistant
+        update-types:
+          - version-update:semver-patch

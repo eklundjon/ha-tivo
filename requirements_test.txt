@@ -1,19 +1,20 @@
 # Test dependencies for the TiVo integration.
 #
-# PHACC pins the exact Home Assistant version it was built against. CI pins a
-# specific PHACC (and thus HA) per matrix job: the 2025.4 floor in
-# .github/workflows/test.yaml, and the latest in requirements_ha_latest.txt.
-# This file leaves it unpinned, which locally pulls the latest. Recent PHACC
-# releases need Python 3.14.
+# Home Assistant itself, pytest and pytest-asyncio come from the HA test
+# package, which is deliberately not listed here. Each CI job installs its own
+# first, then this file:
 #
-#     python -m venv .venv
-#     .venv/bin/python -m pip install -r requirements_test.txt
-#     .venv/bin/python -m pytest
+# - "HA latest": pytest-homeassistant, pinned in requirements_ha_latest.txt.
+#   It needs Python 3.14.2 or later.
+# - The 2025.4 minimum: pytest-homeassistant-custom-component (PHACC), pinned
+#   as `min-phacc` in .github/workflows/test.yaml. It runs on Python 3.13.
 #
-pytest
-pytest-asyncio
+# Listing either package here would break the other job: pip would install
+# PHACC on top of pytest-homeassistant and quietly downgrade Home Assistant,
+# and pytest-homeassistant doesn't install on Python 3.13. Never install both
+# in one venv. The local commands are in README.md, under Contributing.
+#
 pytest-cov
-pytest-homeassistant-custom-component
 
 # Linter - pinned so local and CI agree. CI's lint job installs this exact pin
 # by reading this file rather than repeating the version, so the two cannot

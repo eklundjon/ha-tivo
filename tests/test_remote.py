@@ -26,13 +26,13 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import mock_restore_cache
 
 from custom_components.tivo.client import TivoCommandError, TivoConnectionError, TivoState
 from custom_components.tivo.mind_client import MindState
 from custom_components.tivo.remote import TivoRemoteEntity
 
 from .conftest import MOCK_TSN
+from .ha_compat import mock_restore_cache
 
 ENTITY_ID = "remote.hypnotoad"
 

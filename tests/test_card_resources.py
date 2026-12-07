@@ -9,7 +9,6 @@ import pytest
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.tivo as integration
 from custom_components.tivo.card_resources import (
@@ -17,6 +16,8 @@ from custom_components.tivo.card_resources import (
     async_remove_card_resources,
 )
 from custom_components.tivo.const import DOMAIN
+
+from .ha_compat import LOVELACE_YAML_RESOURCES, MockConfigEntry
 
 CARD_PATH = "/tivo/tivo-remote-card.js"
 OTHER = {"res_type": "module", "url": "/hacsfiles/other-card/other-card.js"}
@@ -98,7 +99,7 @@ async def test_yaml_mode_and_missing_lovelace_are_noops(hass: HomeAssistant) -> 
     await async_remove_card_resources(hass, _urls("0.1.0"))
 
     assert await async_setup_component(
-        hass, "lovelace", {"lovelace": {"mode": "yaml", "resources": []}}
+        hass, "lovelace", {"lovelace": {**LOVELACE_YAML_RESOURCES, "resources": []}}
     )
     await async_register_card_resources(hass, _urls("0.1.0"))
     assert hass.data[LOVELACE_DATA].resources.async_items() == []
