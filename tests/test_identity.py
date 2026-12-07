@@ -14,7 +14,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.const import (
     CONF_FAVORITES,
@@ -26,6 +25,7 @@ from custom_components.tivo.const import (
 from custom_components.tivo.identity import async_migrate_registries, tsn_from_body_id
 
 from .conftest import MOCK_HOST, MOCK_MAK, MOCK_NAME, MOCK_PORT, MOCK_TSN
+from .ha_compat import MockConfigEntry
 from .test_config_flow import MOCK_DISCOVERY
 
 _RECONFIGURE_WITH_MAK = {

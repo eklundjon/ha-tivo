@@ -262,8 +262,10 @@ Bug reports, device reports, and pull requests are welcome. Open an issue before
 <!-- ha-marketplace:exclude-start -->
 [docs/PLAN.md](docs/PLAN.md) covers architecture and ADRs; [docs/LOCAL_APIS.md](docs/LOCAL_APIS.md) documents the empirically verified port-1502 Mind WebSocket and port-443 TiVoConnect protocols. The read-only bench probes in `scripts/` (`probe_tivo.py`, `probe_mind_ws.py`, `probe_tivoconnect.py`) can be used against a live box.
 
+The two jobs use different test packages: pytest-homeassistant for HA latest (it needs Python 3.14.2 or later) and pytest-homeassistant-custom-component for the 2025.4 minimum. Keep them in separate venvs, since installing one on top of the other quietly swaps the Home Assistant version.
+
 ```bash
-# HA latest (Python 3.14)
+# HA latest (Python 3.14.2+)
 python3.14 -m venv .venv
 .venv/bin/python -m pip install -r requirements_ha_latest.txt -r requirements_test.txt
 .venv/bin/ruff check .

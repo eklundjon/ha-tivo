@@ -11,13 +11,13 @@ from homeassistant.const import ATTR_ENTITY_ID, CONF_NAME, STATE_UNAVAILABLE, Pl
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoCommandError, TivoConnectionError, TivoState
 from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
 from custom_components.tivo.favorites import favorite_button_unique_id
 
 from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
+from .ha_compat import MockConfigEntry
 
 
 async def test_favorite_buttons_created_with_logo_and_press(

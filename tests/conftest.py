@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from .ha_compat import MockConfigEntry
 
 # Make custom_components importable from the repo root.
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -53,6 +54,18 @@ MOCK_ENTRY_DATA = {
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable loading custom_components/tivo during tests."""
     yield
+
+
+@pytest.fixture
+def hass_config_dir(tmp_path: Path) -> str:
+    """Give each test's Home Assistant an empty config directory of its own.
+
+    pytest-homeassistant otherwise uses tests/testing_config, so the logo cache
+    directory async_setup creates would land in the repo and carry over between
+    tests. PHACC, in the minimum job, has no such fixture: there this goes
+    unused and Home Assistant gets a directory inside that package.
+    """
+    return str(tmp_path)
 
 
 @pytest.fixture(autouse=True)

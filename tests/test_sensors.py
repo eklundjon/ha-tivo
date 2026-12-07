@@ -13,7 +13,6 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoState
 from custom_components.tivo.const import CONF_FAVORITES, DOMAIN
@@ -24,6 +23,7 @@ from custom_components.tivo.sensor import (
 )
 
 from .conftest import MOCK_ENTRY_DATA, MOCK_NAME, MOCK_TSN
+from .ha_compat import MockConfigEntry
 
 CHANNEL_ENTITY_ID = "sensor.hypnotoad_channel"
 RECORDING_ENTITY_ID = "binary_sensor.hypnotoad_recording"

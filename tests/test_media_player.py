@@ -33,7 +33,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoCommandError, TivoConnectionError, TivoState
 from custom_components.tivo.const import CONF_FAVORITES, CONF_MAK, DOMAIN
@@ -49,6 +48,7 @@ from custom_components.tivo.mind_client import (
 )
 
 from .conftest import MOCK_ENTRY_DATA, MOCK_MAK, MOCK_NAME, MOCK_TSN
+from .ha_compat import MockConfigEntry
 
 ENTITY_ID = "media_player.hypnotoad"
 

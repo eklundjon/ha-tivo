@@ -10,7 +10,6 @@ from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tivo.client import TivoBusyError, TivoConnectionError
 from custom_components.tivo.const import (
@@ -37,6 +36,7 @@ from .conftest import (
     MOCK_SW_VERSION,
     MOCK_TSN,
 )
+from .ha_compat import MockConfigEntry
 
 MOCK_DISCOVERY = ZeroconfServiceInfo(
     ip_address=ip_address(MOCK_HOST),
