@@ -111,8 +111,13 @@ class FakeWebSocket:
         return self
 
     async def __anext__(self) -> FakeWSMessage:
+        # As aiohttp does: a close frame ends the iteration, never reaches the loop.
         msg = await self._incoming.get()
-        if msg.type == aiohttp.WSMsgType.CLOSED:
+        if msg.type in (
+            aiohttp.WSMsgType.CLOSE,
+            aiohttp.WSMsgType.CLOSING,
+            aiohttp.WSMsgType.CLOSED,
+        ):
             raise StopAsyncIteration
         return msg
 

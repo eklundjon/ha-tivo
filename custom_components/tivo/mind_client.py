@@ -532,26 +532,25 @@ async def _ws_single_call(
     *,
     schema: int,
     session_id: int,
-    wait_seconds: float,
 ) -> dict[str, Any]:
     frame = encode_mrpc_frame(
         rpc_id, request_type, payload, schema=schema, session_id=session_id
     )
     await ws.send_str(frame)
-    async with asyncio.timeout(wait_seconds):
-        while True:
-            msg = await ws.receive()
-            if msg.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSING,
-                aiohttp.WSMsgType.ERROR,
-            ):
-                raise TivoMindConnectionError("Mind WebSocket closed during request")
-            if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                continue
-            headers, body = decode_mrpc_frame(msg.data)
-            if headers.get("RpcId") == str(rpc_id):
-                return body
+    # No timeout of its own: the caller times the whole exchange.
+    while True:
+        msg = await ws.receive()
+        if msg.type in (
+            aiohttp.WSMsgType.CLOSED,
+            aiohttp.WSMsgType.CLOSING,
+            aiohttp.WSMsgType.ERROR,
+        ):
+            raise TivoMindConnectionError("Mind WebSocket closed during request")
+        if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+            continue
+        headers, body = decode_mrpc_frame(msg.data)
+        if headers.get("RpcId") == str(rpc_id):
+            return body
 
 
 async def validate_mind_connection(
@@ -585,7 +584,6 @@ async def validate_mind_connection(
                 {"credential": {"type": "makCredential", "key": cleaned_mak}},
                 schema=MIND_SCHEMA_DEFAULT,
                 session_id=session_id,
-                wait_seconds=wait_seconds,
             )
             if auth_resp.get("status") != "success":
                 raise TivoMindAuthError("TiVo rejected the Media Access Key")
@@ -598,7 +596,6 @@ async def validate_mind_connection(
                 {"bodyId": "-"},
                 schema=schema,
                 session_id=session_id,
-                wait_seconds=wait_seconds,
             )
             if _is_unsupported_schema(cfg_resp):
                 cfg_resp = await _ws_single_call(
@@ -608,7 +605,6 @@ async def validate_mind_connection(
                     {"bodyId": "-"},
                     schema=MIND_SCHEMA_FALLBACK,
                     session_id=session_id,
-                    wait_seconds=wait_seconds,
                 )
             configs = cfg_resp.get("bodyConfig")
             if isinstance(configs, list) and configs and isinstance(configs[0], dict):
@@ -819,8 +815,6 @@ class TivoMindClient:
             try:
                 await self._connect_and_serve()
                 delay = self._reconnect_base_delay
-            except asyncio.CancelledError:
-                raise
             except TivoMindAuthError as err:
                 _LOGGER.error(
                     "TiVo Mind WebSocket authentication failed at %s:%s (%s); "
@@ -1004,8 +998,6 @@ class TivoMindClient:
                     self._port,
                     msg.data,
                 )
-                break
-            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
                 break
             if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
                 continue
