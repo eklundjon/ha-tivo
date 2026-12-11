@@ -153,6 +153,19 @@ async def test_validate_connection_os_error() -> None:
         await validate_connection("192.168.42.83", open_connection=_open)
 
 
+async def test_validate_connection_reset_during_probe() -> None:
+    """A reset straight after the handshake is a connection error, not "unknown"."""
+    reader, writer = make_stream_pair()
+    reader.set_exception(ConnectionResetError(54, "Connection reset by peer"))
+
+    async def _open(host: str, port: int):
+        return reader, writer
+
+    with pytest.raises(TivoConnectionError, match="reset"):
+        await validate_connection("192.168.42.83", probe_window=0.05, open_connection=_open)
+    assert writer.closed is True
+
+
 # ── TivoClient lifecycle & framing ─────────────────────────────────────────────
 
 
@@ -267,6 +280,55 @@ async def test_client_start_connection_error_raises() -> None:
     with pytest.raises(TivoConnectionError):
         await client.start()
     assert client.connected is False
+
+
+async def test_reset_during_probe_is_a_connection_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reset during the busy probe takes the connection-error path.
+
+    On start() it raises TivoConnectionError. While reconnecting it is reported
+    to the connect-result callback, which drives the repair issue, instead of
+    being logged as an unexpected error with a traceback on every retry.
+    """
+    reset, reset_writer = make_stream_pair()
+    reset.set_exception(ConnectionResetError(54, "Connection reset by peer"))
+
+    async def _open_reset(host: str, port: int):
+        return reset, reset_writer
+
+    with pytest.raises(TivoConnectionError, match="reset"):
+        await make_client(_open_reset).start()
+    assert reset_writer.closed is True
+
+    r1, w1 = make_stream_pair(initial=b"CH_STATUS 0007 0001 LOCAL\r")
+    r2, w2 = make_stream_pair()
+    r2.set_exception(ConnectionResetError(54, "Connection reset by peer"))
+    r3, w3 = make_stream_pair(initial=b"CH_STATUS 0011 0001 LOCAL\r")
+    streams = iter([(r1, w1), (r2, w2), (r3, w3)])
+
+    async def _open(host: str, port: int):
+        return next(streams)
+
+    client = make_client(_open)
+    results: list[TivoConnectionError | None] = []
+    client.set_connect_result_callback(results.append)
+    with caplog.at_level(logging.DEBUG, logger="custom_components.tivo.client"):
+        await client.start()
+        try:
+            r1.feed_eof()  # the box drops the first connection
+            for _ in range(100):
+                if client.state.channel == "11.1":
+                    break
+                await asyncio.sleep(0.01)
+            assert client.state.channel == "11.1"
+        finally:
+            await client.stop()
+
+    errors = [r for r in results if r is not None]
+    assert len(errors) == 1
+    assert "reset" in str(errors[0])
+    assert "Unexpected error connecting" not in caplog.text
 
 
 async def test_client_reconnect_and_log_once(caplog: pytest.LogCaptureFixture) -> None:

@@ -567,10 +567,9 @@ class TivoOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Import one or more received channels discovered via Mind WS channelSearch."""
         favorites = self._load_favorites()
-        mind = self._mind_client()
-        if mind is None:
-            return self.async_abort(reason="mind_unavailable")
 
+        # A submitted selection only needs the channels cached when the form was
+        # shown, so a Mind disconnect in between doesn't lose it.
         if user_input is not None:
             selected = user_input.get("channels", [])
             existing = {f.channel for f in favorites}
@@ -589,6 +588,9 @@ class TivoOptionsFlow(OptionsFlow):
                 existing.add(ch.channel)
             return self._save_favorites(favorites)
 
+        mind = self._mind_client()
+        if mind is None:
+            return self.async_abort(reason="mind_unavailable")
         try:
             channels = await mind.async_get_channels()
         except TivoMindError:

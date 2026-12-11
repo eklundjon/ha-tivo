@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 from typing import Any
@@ -1349,6 +1350,111 @@ async def test_grid_now_pages_and_skips_bad_rows() -> None:
         assert [c.channel for c in await client.async_get_channels()] == ["7.1"]
     finally:
         await client.stop()
+
+
+async def test_wrongly_typed_replies_are_tolerated() -> None:
+    """Nulls and strings where Mind should send arrays and booleans don't break queries.
+
+    A null array used to raise TypeError out of async_get_channels and
+    async_get_folder_items, and a null or string flag flipped isHidden and
+    isDigital ("false" is truthy).
+    """
+    base = _default_rpc_handler()
+    replies: dict[str, Any] = {}
+
+    def _handler(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+        reply = replies.get(headers["RequestType"])
+        return reply if reply is not None else base(headers, body, ws)
+
+    client, _ws = await _connected_client(_handler)
+    try:
+        replies["channelSearch"] = {"type": "channelList", "channel": None}
+        assert await client.async_get_channels() == []
+        replies["recordingFolderItemSearch"] = {
+            "type": "recordingFolderItemList",
+            "recordingFolderItem": None,
+        }
+        assert await client.async_get_folder_items() == []
+
+        replies["channelSearch"] = {
+            "type": "channelList",
+            "channel": [
+                {"channelNumber": "7-1", "callSign": "KTBCDT", "isHidden": "false"},
+                {"channelNumber": "9-1", "callSign": "WGN", "isDigital": None},
+                {"channelNumber": "11-1", "callSign": "KXAN", "isHidden": True},
+            ],
+        }
+        channels = await client.async_get_channels()
+        assert [(c.channel, c.is_digital) for c in channels] == [("7.1", True), ("9.1", True)]
+
+        def _row(n: int) -> dict[str, Any]:
+            return {"channel": {"channelNumber": f"{n}-1", "callSign": f"K{n}"}}
+
+        pages = [
+            {"type": "gridRowList", "gridRow": [_row(n) for n in range(1, 51)],
+             "isBottom": "false"},
+            {"type": "gridRowList", "gridRow": [_row(60)], "isBottom": True},
+        ]
+        replies["gridRowSearch"] = None
+
+        def _grid(headers: dict[str, str], body: dict[str, Any], ws: FakeWebSocket) -> Any:
+            if headers["RequestType"] == "gridRowSearch":
+                return pages.pop(0)
+            return _handler(headers, body, ws)
+
+        _ws._handler = _grid
+        rows = await client.async_get_grid_now(row_count=100)
+        assert len(rows) == 51  # a string isBottom doesn't stop paging early
+
+        client._handle_monitor_event("recordingSearch", {"recording": None})
+        assert client.state.in_progress == ()
+        client._handle_monitor_event("tunerStateEventRegister", {"state": None})
+    finally:
+        await client.stop()
+
+
+def test_reader_failure_during_startup_is_retrieved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reader that dies before startup finishes doesn't leave an unretrieved exception.
+
+    asyncio only reports an unretrieved exception when the task is collected, so
+    nothing may keep it alive: the scenario runs on a loop of its own, and the
+    client's warning is silenced, since a captured log record holds the error,
+    whose traceback holds the startup frame and with it the reader task.
+    """
+    caplog.set_level(logging.CRITICAL, logger="custom_components.tivo.mind_client")
+
+    class _BrokenReader(FakeWebSocket):
+        async def __anext__(self) -> FakeWSMessage:
+            raise RuntimeError("reader broke")
+
+    contexts: list[dict[str, Any]] = []
+
+    async def _scenario() -> None:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, ctx: contexts.append(ctx)
+        )
+        client = TivoMindClient(
+            FakeSession([_BrokenReader()]),
+            "192.168.42.83",
+            "1234567890",
+            request_timeout=0.05,
+            reconnect_base_delay=1,
+            periodic_refresh_interval=0,
+        )
+        await client.start()
+        await _until(lambda: client.state.last_error is not None)
+        await client.stop()
+        gc.collect()
+        await asyncio.sleep(0)
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(_scenario())
+    finally:
+        loop.close()
+    assert not [c for c in contexts if "never retrieved" in c.get("message", "")]
 
 
 async def test_small_artwork_cache_eviction_and_empty_replies() -> None:

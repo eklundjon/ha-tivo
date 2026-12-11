@@ -566,6 +566,19 @@ async def test_options_import_skips_repeats_and_mind_dropping(
     assert [f.channel for f in parse_favorites(result["data"])] == ["36.1"]
     hass.config_entries.options.async_abort(flow.flow_id)
 
+    # Mind disconnects while the import form is open: the selection still saves,
+    # since it only needs the channels fetched when the form was shown.
+    mind_client.async_get_channels.return_value = [MindChannel("7.1", "7-1", "KTBCDT")]
+    result = await _menu(hass, entry, "import_channels")
+    mind_client.connected = False
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"channels": ["7.1"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert "7.1" in [f.channel for f in parse_favorites(result["data"])]
+    mind_client.connected = True
+    await hass.async_block_till_done()
+
     # Mind disconnects between the menu and the import step.
     result = await _menu(hass, entry)
     assert "import_channels" in result["menu_options"]

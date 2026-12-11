@@ -163,6 +163,9 @@ async def validate_connection(
                 chunk = await asyncio.wait_for(reader.read(4096), timeout=remaining)
             except TimeoutError:
                 return None
+            except OSError as err:
+                # e.g. a reset straight after the handshake
+                raise TivoConnectionError(f"Cannot connect to {host}:{port}: {err}") from err
             if not chunk:
                 raise TivoBusyError(
                     f"{host}:{port} closed immediately; another client may be connected"
@@ -339,6 +342,11 @@ class TivoClient:
                     chunk = await asyncio.wait_for(reader.read(4096), timeout=remaining)
                 except TimeoutError:
                     break
+                except OSError as err:
+                    # e.g. a reset straight after the handshake
+                    raise TivoConnectionError(
+                        f"Cannot connect to {self._host}:{self._port}: {err}"
+                    ) from err
                 if not chunk:
                     raise TivoBusyError(
                         f"{self._host}:{self._port} closed immediately; "

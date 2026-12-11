@@ -27,7 +27,13 @@ from .const import DOMAIN
 from .coordinator import TivoCoordinator, TivoMindCoordinator
 from .entity import TivoEntity, device_identifier
 from .favorites import Favorite, parse_favorites
-from .mind_client import MindChannel, MindProgram, MindState, TivoMindError
+from .mind_client import (
+    MindChannel,
+    MindProgram,
+    MindState,
+    TivoMindCommandError,
+    TivoMindError,
+)
 
 PARALLEL_UPDATES = 1
 
@@ -542,17 +548,19 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
     async def _browse_live_tv(self, client: Any) -> BrowseMedia:
         rows: list[tuple[MindChannel, MindProgram | None]]
         try:
-            rows = await client.async_get_grid_now(row_count=100)
-        except TivoMindError:
             try:
+                rows = await client.async_get_grid_now(row_count=100)
+            except TivoMindCommandError:
+                # The box refused the guide query; the plain channel list still
+                # works. After a connection error it would only time out too.
                 channels = await client.async_get_channels()
-            except TivoMindError as err:
-                raise BrowseError(
-                    translation_domain=DOMAIN,
-                    translation_key="browse_live_tv_failed",
-                    translation_placeholders={"error": str(err)},
-                ) from err
-            rows = [(ch, None) for ch in channels if ch.is_digital]
+                rows = [(ch, None) for ch in channels]
+        except TivoMindError as err:
+            raise BrowseError(
+                translation_domain=DOMAIN,
+                translation_key="browse_live_tv_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
         # Put configured favorites first, then remaining digital channels numerically.
         ordered = sorted(

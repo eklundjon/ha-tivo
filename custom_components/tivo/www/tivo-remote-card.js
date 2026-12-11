@@ -62,9 +62,7 @@ function scanDeviceRegistry(entries, remoteEntityId) {
     return null;
   }
 
-  let channelByKey = null;
-  let channelBySuffix = null;
-  let fallbackSensorId = null;
+  let channelEntityId = null;
   let recordingEntityId = null;
   const buttonIds = [];
 
@@ -72,18 +70,10 @@ function scanDeviceRegistry(entries, remoteEntityId) {
     if (entry.device_id !== deviceId || entry.platform !== "tivo") continue;
     if (entry.disabled_by) continue;
     if (entityId.startsWith("sensor.")) {
-      if (entry.translation_key === "channel") {
-        channelByKey = entityId;
-      } else if (entityId.endsWith("_channel") && !channelBySuffix) {
-        channelBySuffix = entityId;
-      } else if (
-        !fallbackSensorId &&
-        entry.translation_key !== "disk_usage" &&
-        entry.translation_key !== "active_recordings" &&
-        entry.translation_key !== "scheduled_recordings"
-      ) {
-        fallbackSensorId = entityId;
-      }
+      // The registry has sent translation_key to the frontend since well
+      // before the 2025.4 minimum, so the key finds the channel sensor even
+      // after a rename, and never picks one of the other sensors.
+      if (entry.translation_key === "channel") channelEntityId = entityId;
     } else if (entityId.startsWith("binary_sensor.") && !recordingEntityId) {
       recordingEntityId = entityId;
     } else if (entityId.startsWith("button.")) {
@@ -92,7 +82,7 @@ function scanDeviceRegistry(entries, remoteEntityId) {
   }
 
   const scanned = {
-    channelEntityId: channelByKey ?? channelBySuffix ?? fallbackSensorId,
+    channelEntityId,
     recordingEntityId,
     buttonIds,
   };
