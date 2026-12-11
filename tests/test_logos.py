@@ -445,15 +445,17 @@ def test_pick_p154_ignores_unusable_claims() -> None:
     """Non-list claims, non-string values and non-image files are ignored."""
     assert _pick_current_p154_filename("nope") is None
     assert _pick_current_p154_filename([_claim({"not": "a string"}), _claim("Logo.pdf")]) is None
-    # A start-time qualifier without a time value sorts as no time.
+    # A start-time qualifier without a time value sorts as no time, so a dated
+    # claim beats it even though list position (the tie-break) favours it.
+    dated = {"P580": [{"datavalue": {"value": {"time": "+2010-01-01T00:00:00Z"}}}]}
     assert (
         _pick_current_p154_filename(
             [
-                _claim("Old.png", qualifiers={"P580": [{"datavalue": {"value": "bad"}}]}),
-                _claim("New.png"),
+                _claim("Dated.png", qualifiers=dated),
+                _claim("Undated.png", qualifiers={"P580": [{"datavalue": {"value": "bad"}}]}),
             ]
         )
-        == "New.png"
+        == "Dated.png"
     )
 
 

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from datetime import UTC, datetime
 
-from custom_components.tivo.client import TivoState
+from custom_components.tivo.client import TivoClient, TivoState
 from custom_components.tivo.const import (
     CONF_MAK,
     CONF_MODEL,
@@ -31,6 +31,7 @@ from custom_components.tivo.mind_client import (
     MindProgram,
     MindState,
     MindTunerState,
+    TivoMindClient,
 )
 
 MOCK_HOST = "192.168.42.83"
@@ -103,8 +104,11 @@ def bypass_frontend_setup():
 
 @pytest.fixture
 def mock_tivo_client():
-    """Return a MagicMock standing in for TivoClient."""
-    client = MagicMock()
+    """Return a MagicMock standing in for TivoClient.
+
+    Specced, so code calling a method the real client doesn't have fails.
+    """
+    client = MagicMock(spec=TivoClient)
     client.host = MOCK_HOST
     client.port = MOCK_PORT
     client.state = TivoState(
@@ -157,8 +161,11 @@ async def setup_integration(hass, config_entry, mock_tivo_client):
 
 @pytest.fixture
 def mock_mind_client():
-    """Return a MagicMock standing in for TivoMindClient."""
-    client = MagicMock()
+    """Return a MagicMock standing in for TivoMindClient.
+
+    Specced, so code calling a method the real client doesn't have fails.
+    """
+    client = MagicMock(spec=TivoMindClient)
     client.host = MOCK_HOST
     client.port = DEFAULT_MIND_PORT
     client.state = MindState(

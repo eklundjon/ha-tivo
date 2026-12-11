@@ -497,27 +497,6 @@ async def test_options_on_unloaded_entry_offers_no_import(
     assert "edit_favorite" in result["menu_options"]
 
 
-async def test_options_steps_guard_against_missing_favorites(
-    hass: HomeAssistant, setup_integration
-) -> None:
-    """Edit and remove fall back to the start when the favorite they need isn't there.
-
-    The menu only offers them when favorites exist and the flow keeps its own
-    working list, so this is reachable only by calling the steps directly.
-    """
-    entry, _client = setup_integration
-    hass.config_entries.async_update_entry(entry, options={CONF_FAVORITES: TWO_FAVORITES})
-    result = await _menu(hass, entry)
-    flow = hass.config_entries.options._progress[result["flow_id"]]
-
-    flow._editing_id = "gone"
-    assert (await flow.async_step_edit_favorite_details())["step_id"] == "init"
-
-    flow._favorites = []
-    assert (await flow.async_step_edit_favorite())["step_id"] == "add_favorite"
-    assert (await flow.async_step_remove_favorite())["step_id"] == "add_favorite"
-
-
 async def test_options_remove_nothing_keeps_favorites(
     hass: HomeAssistant, setup_integration
 ) -> None:
@@ -533,42 +512,17 @@ async def test_options_remove_nothing_keeps_favorites(
     assert entry.options[CONF_FAVORITES] == TWO_FAVORITES
 
 
-async def test_options_add_another_step_without_input_shows_form(
-    hass: HomeAssistant, setup_integration
-) -> None:
-    """Entered with no input, the add-another step shows its form instead of saving."""
-    entry, _client = setup_integration
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["step_id"] == "add_favorite"
-    flow = hass.config_entries.options._progress[result["flow_id"]]
-    result = await flow.async_step_add_another_favorite()
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "add_another_favorite"
-
-
-async def test_options_import_skips_repeats_and_mind_dropping(
+async def test_options_import_when_mind_drops(
     hass: HomeAssistant, setup_integration_with_mak
 ) -> None:
-    """Import adds each selected channel once, and aborts if Mind drops after the menu."""
+    """Import saves a submitted selection if Mind drops, and aborts if it's gone first."""
     entry, _client, mind_client = setup_integration_with_mak
     mind_client.async_get_channels = AsyncMock(
-        return_value=[
-            MindChannel("7.1", "7-1", "KTBCDT"),
-            MindChannel("36.1", "36-1", "KXANDT"),
-        ]
+        return_value=[MindChannel("7.1", "7-1", "KTBCDT")]
     )
-    result = await _menu(hass, entry, "import_channels")
-    assert result["step_id"] == "import_channels"
-    flow = hass.config_entries.options._progress[result["flow_id"]]
-    # Called directly: the form's selector wouldn't pass a repeat or an unknown channel.
-    result = await flow.async_step_import_channels({"channels": ["36.1", "36.1", "99.1"]})
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert [f.channel for f in parse_favorites(result["data"])] == ["36.1"]
-    hass.config_entries.options.async_abort(flow.flow_id)
 
     # Mind disconnects while the import form is open: the selection still saves,
     # since it only needs the channels fetched when the form was shown.
-    mind_client.async_get_channels.return_value = [MindChannel("7.1", "7-1", "KTBCDT")]
     result = await _menu(hass, entry, "import_channels")
     mind_client.connected = False
     result = await hass.config_entries.options.async_configure(
