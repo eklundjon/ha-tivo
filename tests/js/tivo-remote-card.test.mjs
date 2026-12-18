@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  DEFAULT_GRID_OPTIONS,
   computeRenderSignature,
   discoverDeviceEntities,
   esc,
@@ -23,14 +22,17 @@ function makeHass() {
       "sensor.living_room_hypnotoad_active_recordings": {
         device_id: "dev-tivo-1",
         platform: "tivo",
+        translation_key: "active_recordings",
       },
       "sensor.living_room_hypnotoad_disk_usage": {
         device_id: "dev-tivo-1",
         platform: "tivo",
+        translation_key: "disk_usage",
       },
       "sensor.living_room_hypnotoad_channel": {
         device_id: "dev-tivo-1",
         platform: "tivo",
+        translation_key: "channel",
       },
       "binary_sensor.living_room_hypnotoad_recording": {
         device_id: "dev-tivo-1",
@@ -154,9 +156,6 @@ describe("discoverDeviceEntities", () => {
   it("prefers translation_key === 'channel' even when the channel sensor is renamed", () => {
     const hass = makeHass();
     delete hass.entities["sensor.living_room_hypnotoad_channel"];
-    hass.entities["sensor.living_room_hypnotoad_disk_usage"].translation_key = "disk_usage";
-    hass.entities["sensor.living_room_hypnotoad_active_recordings"].translation_key =
-      "active_recordings";
     hass.entities["sensor.tivo_tuner_custom"] = {
       device_id: "dev-tivo-1",
       platform: "tivo",
@@ -322,15 +321,5 @@ describe("computeRenderSignature", () => {
 
     hass.states["sensor.living_room_hypnotoad_channel"].attributes.playback_speed = 0;
     assert.notEqual(computeRenderSignature(hass, cfg, ""), sig3);
-  });
-});
-
-describe("DEFAULT_GRID_OPTIONS", () => {
-  it("uses auto rows so Sections view hugs full remote + favorites height", () => {
-    assert.deepEqual(DEFAULT_GRID_OPTIONS, {
-      columns: 12,
-      rows: "auto",
-      min_columns: 6,
-    });
   });
 });

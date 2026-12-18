@@ -163,6 +163,9 @@ async def validate_connection(
                 chunk = await asyncio.wait_for(reader.read(4096), timeout=remaining)
             except TimeoutError:
                 return None
+            except OSError as err:
+                # e.g. a reset straight after the handshake
+                raise TivoConnectionError(f"Cannot connect to {host}:{port}: {err}") from err
             if not chunk:
                 raise TivoBusyError(
                     f"{host}:{port} closed immediately; another client may be connected"
@@ -339,6 +342,11 @@ class TivoClient:
                     chunk = await asyncio.wait_for(reader.read(4096), timeout=remaining)
                 except TimeoutError:
                     break
+                except OSError as err:
+                    # e.g. a reset straight after the handshake
+                    raise TivoConnectionError(
+                        f"Cannot connect to {self._host}:{self._port}: {err}"
+                    ) from err
                 if not chunk:
                     raise TivoBusyError(
                         f"{self._host}:{self._port} closed immediately; "
@@ -377,81 +385,78 @@ class TivoClient:
     async def _run_loop(self) -> None:
         """Read lines continuously and reconnect with backoff on drop."""
         delay = self._reconnect_base_delay
-        try:
-            while not self._stopping:
-                if self._reader is None:
-                    try:
-                        await self._connect_once()
-                    except TivoConnectionError as err:
-                        if self._on_connect_result is not None:
-                            self._on_connect_result(err)
-                        if not self._unavailable_logged:
-                            _LOGGER.warning(
-                                "TiVo at %s:%s unavailable: %s",
-                                self._host,
-                                self._port,
-                                err,
-                            )
-                            self._unavailable_logged = True
-                        else:
-                            _LOGGER.debug(
-                                "TiVo reconnect to %s:%s failed: %s",
-                                self._host,
-                                self._port,
-                                err,
-                            )
-                        await asyncio.sleep(delay)
-                        delay = min(delay * 2, self._reconnect_max_delay)
-                        continue
-                    except Exception:
-                        _LOGGER.exception(
-                            "Unexpected error connecting to TiVo at %s:%s; retrying",
+        while not self._stopping:
+            if self._reader is None:
+                try:
+                    await self._connect_once()
+                except TivoConnectionError as err:
+                    if self._on_connect_result is not None:
+                        self._on_connect_result(err)
+                    if not self._unavailable_logged:
+                        _LOGGER.warning(
+                            "TiVo at %s:%s unavailable: %s",
                             self._host,
                             self._port,
+                            err,
                         )
-                        await self._close_transport()
-                        self._update_state(replace(self._state, connected=False))
-                        await asyncio.sleep(delay)
-                        delay = min(delay * 2, self._reconnect_max_delay)
-                        continue
-
-                    if self._on_connect_result is not None:
-                        self._on_connect_result(None)
-                    if self._unavailable_logged:
-                        _LOGGER.info(
-                            "Reconnected to TiVo at %s:%s", self._host, self._port
+                        self._unavailable_logged = True
+                    else:
+                        _LOGGER.debug(
+                            "TiVo reconnect to %s:%s failed: %s",
+                            self._host,
+                            self._port,
+                            err,
                         )
-                        self._unavailable_logged = False
-                    delay = self._reconnect_base_delay
-
-                try:
-                    await self._read_until_eof()
-                except OSError as err:
-                    _LOGGER.debug(
-                        "TiVo socket error on %s:%s: %s", self._host, self._port, err
-                    )
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, self._reconnect_max_delay)
+                    continue
                 except Exception:
                     _LOGGER.exception(
-                        "Unexpected error reading from TiVo at %s:%s; reconnecting",
+                        "Unexpected error connecting to TiVo at %s:%s; retrying",
                         self._host,
                         self._port,
                     )
+                    await self._close_transport()
+                    self._update_state(replace(self._state, connected=False))
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, self._reconnect_max_delay)
+                    continue
 
-                await self._close_transport()
-                if self._stopping:
-                    break
-                self._update_state(replace(self._state, connected=False))
-                if not self._unavailable_logged:
-                    _LOGGER.warning(
-                        "Lost connection to TiVo at %s:%s; reconnecting",
-                        self._host,
-                        self._port,
+                if self._on_connect_result is not None:
+                    self._on_connect_result(None)
+                if self._unavailable_logged:
+                    _LOGGER.info(
+                        "Reconnected to TiVo at %s:%s", self._host, self._port
                     )
-                    self._unavailable_logged = True
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, self._reconnect_max_delay)
-        except asyncio.CancelledError:
-            raise
+                    self._unavailable_logged = False
+                delay = self._reconnect_base_delay
+
+            try:
+                await self._read_until_eof()
+            except OSError as err:
+                _LOGGER.debug(
+                    "TiVo socket error on %s:%s: %s", self._host, self._port, err
+                )
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error reading from TiVo at %s:%s; reconnecting",
+                    self._host,
+                    self._port,
+                )
+
+            await self._close_transport()
+            if self._stopping:
+                break
+            self._update_state(replace(self._state, connected=False))
+            if not self._unavailable_logged:
+                _LOGGER.warning(
+                    "Lost connection to TiVo at %s:%s; reconnecting",
+                    self._host,
+                    self._port,
+                )
+                self._unavailable_logged = True
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, self._reconnect_max_delay)
 
     async def _read_until_eof(self) -> None:
         """Drain CR-terminated lines from the active StreamReader until EOF."""

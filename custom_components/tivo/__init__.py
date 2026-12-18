@@ -188,8 +188,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool
         mind_coordinator=mind_coordinator,
     )
 
-    if PLATFORMS:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 
@@ -201,11 +200,7 @@ async def _async_reload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> No
 
 async def async_unload_entry(hass: HomeAssistant, entry: TivoConfigEntry) -> bool:
     """Unload a TiVo config entry."""
-    unload_ok = (
-        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-        if PLATFORMS
-        else True
-    )
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         async_clear_issue(hass, entry)
         if entry.runtime_data.mind_client is not None:

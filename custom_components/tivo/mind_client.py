@@ -320,6 +320,22 @@ def _safe_int(value: Any) -> int | None:
         return None
 
 
+def _safe_bool(value: Any, default: bool) -> bool:
+    """Return a JSON boolean as is, and `default` for anything else.
+
+    Mind's flags are real booleans. A null or a string ("false" is truthy) would
+    otherwise flip filters like isHidden and isDigital.
+    """
+    return value if isinstance(value, bool) else default
+
+
+def _dict_items(value: Any) -> list[dict[str, Any]]:
+    """Return the objects in a Mind array, or [] when it isn't one (e.g. null)."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
 _TIVO_IMAGE_PREFIXES = (
     "http://i.tivo.com/images-production/",
     "https://i.tivo.com/images-production/",
@@ -386,10 +402,10 @@ def _parse_channel(obj: dict[str, Any]) -> MindChannel | None:
         affiliate=str(affiliate) if affiliate else None,
         station_id=str(obj["stationId"]) if obj.get("stationId") else None,
         channel_id=str(obj["channelId"]) if obj.get("channelId") else None,
-        is_digital=bool(obj.get("isDigital", True)),
-        is_hdtv=bool(obj.get("isHdtv", False)),
-        is_favorite=bool(obj.get("isFavorite", False)),
-        is_hidden=bool(obj.get("isHidden", False)),
+        is_digital=_safe_bool(obj.get("isDigital"), True),
+        is_hdtv=_safe_bool(obj.get("isHdtv"), False),
+        is_favorite=_safe_bool(obj.get("isFavorite"), False),
+        is_hidden=_safe_bool(obj.get("isHidden"), False),
         logo_index=_safe_int(obj.get("logoIndex")),
     )
 
@@ -482,13 +498,8 @@ def _parse_folder_item(obj: dict[str, Any]) -> MindFolderItem | None:
 
 
 def _parse_tuner_states(body: dict[str, Any]) -> tuple[MindTunerState, ...]:
-    raw_states = body.get("state")
-    if not isinstance(raw_states, list):
-        return ()
     result: list[MindTunerState] = []
-    for entry in raw_states:
-        if not isinstance(entry, dict):
-            continue
+    for entry in _dict_items(body.get("state")):
         tuner_id = str(entry.get("tunerId") or "unknown")
         ch_obj = entry.get("channel") if isinstance(entry.get("channel"), dict) else {}
         channel = _safe_channel(ch_obj.get("channelNumber"))
@@ -521,26 +532,25 @@ async def _ws_single_call(
     *,
     schema: int,
     session_id: int,
-    wait_seconds: float,
 ) -> dict[str, Any]:
     frame = encode_mrpc_frame(
         rpc_id, request_type, payload, schema=schema, session_id=session_id
     )
     await ws.send_str(frame)
-    async with asyncio.timeout(wait_seconds):
-        while True:
-            msg = await ws.receive()
-            if msg.type in (
-                aiohttp.WSMsgType.CLOSED,
-                aiohttp.WSMsgType.CLOSING,
-                aiohttp.WSMsgType.ERROR,
-            ):
-                raise TivoMindConnectionError("Mind WebSocket closed during request")
-            if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                continue
-            headers, body = decode_mrpc_frame(msg.data)
-            if headers.get("RpcId") == str(rpc_id):
-                return body
+    # No timeout of its own: the caller times the whole exchange.
+    while True:
+        msg = await ws.receive()
+        if msg.type in (
+            aiohttp.WSMsgType.CLOSED,
+            aiohttp.WSMsgType.CLOSING,
+            aiohttp.WSMsgType.ERROR,
+        ):
+            raise TivoMindConnectionError("Mind WebSocket closed during request")
+        if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+            continue
+        headers, body = decode_mrpc_frame(msg.data)
+        if headers.get("RpcId") == str(rpc_id):
+            return body
 
 
 async def validate_mind_connection(
@@ -574,7 +584,6 @@ async def validate_mind_connection(
                 {"credential": {"type": "makCredential", "key": cleaned_mak}},
                 schema=MIND_SCHEMA_DEFAULT,
                 session_id=session_id,
-                wait_seconds=wait_seconds,
             )
             if auth_resp.get("status") != "success":
                 raise TivoMindAuthError("TiVo rejected the Media Access Key")
@@ -587,7 +596,6 @@ async def validate_mind_connection(
                 {"bodyId": "-"},
                 schema=schema,
                 session_id=session_id,
-                wait_seconds=wait_seconds,
             )
             if _is_unsupported_schema(cfg_resp):
                 cfg_resp = await _ws_single_call(
@@ -597,7 +605,6 @@ async def validate_mind_connection(
                     {"bodyId": "-"},
                     schema=MIND_SCHEMA_FALLBACK,
                     session_id=session_id,
-                    wait_seconds=wait_seconds,
                 )
             configs = cfg_resp.get("bodyConfig")
             if isinstance(configs, list) and configs and isinstance(configs[0], dict):
@@ -808,8 +815,6 @@ class TivoMindClient:
             try:
                 await self._connect_and_serve()
                 delay = self._reconnect_base_delay
-            except asyncio.CancelledError:
-                raise
             except TivoMindAuthError as err:
                 _LOGGER.error(
                     "TiVo Mind WebSocket authentication failed at %s:%s (%s); "
@@ -954,6 +959,13 @@ class TivoMindClient:
                 reader_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await reader_task
+            elif not reader_task.cancelled() and (err := reader_task.exception()):
+                # The reader died while startup was still waiting on a reply.
+                # Retrieving it here keeps asyncio from logging it as never
+                # retrieved; whatever startup raised is the error that counts.
+                _LOGGER.debug(
+                    "TiVo Mind reader at %s:%s ended: %r", self._host, self._port, err
+                )
 
     async def _query_max_mind_version(self) -> None:
         """Ask once for the newest schema the box accepts, for diagnostics.
@@ -986,8 +998,6 @@ class TivoMindClient:
                     self._port,
                     msg.data,
                 )
-                break
-            if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
                 break
             if msg.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
                 continue
@@ -1347,14 +1357,11 @@ class TivoMindClient:
         self._update_state(notify=should_notify, playback=new_info)
 
     def _handle_in_progress_event(self, body: dict[str, Any]) -> None:
-        raw_recs = body.get("recording")
-        parsed: list[MindRecording] = []
-        if isinstance(raw_recs, list):
-            for rec in raw_recs:
-                if isinstance(rec, dict):
-                    item = _parse_recording(rec)
-                    if item is not None:
-                        parsed.append(item)
+        parsed = [
+            item
+            for rec in _dict_items(body.get("recording"))
+            if (item := _parse_recording(rec)) is not None
+        ]
         new_in_progress = tuple(parsed)
         changed = new_in_progress != self._state.in_progress
         self._update_state(in_progress=new_in_progress)
@@ -1377,14 +1384,11 @@ class TivoMindClient:
                 "levelOfDetail": "medium",
             },
         )
-        raw_recs = resp.get("recording")
-        parsed: list[MindRecording] = []
-        if isinstance(raw_recs, list):
-            for rec in raw_recs:
-                if isinstance(rec, dict):
-                    item = _parse_recording(rec)
-                    if item is not None:
-                        parsed.append(item)
+        parsed = [
+            item
+            for rec in _dict_items(resp.get("recording"))
+            if (item := _parse_recording(rec)) is not None
+        ]
         self._update_state(scheduled=tuple(parsed))
 
     async def async_refresh_periodic(self) -> None:
@@ -1406,9 +1410,7 @@ class TivoMindClient:
             },
         )
         channels: list[MindChannel] = []
-        for raw in resp.get("channel", []):
-            if not isinstance(raw, dict):
-                continue
+        for raw in _dict_items(resp.get("channel")):
             parsed = _parse_channel(raw)
             if parsed is not None and not parsed.is_hidden:
                 channels.append(parsed)
@@ -1462,7 +1464,7 @@ class TivoMindClient:
                         fallback_call_sign=ch.call_sign,
                     )
                 rows.append((ch, prog))
-            if resp.get("isBottom") or len(batch) < page_size:
+            if _safe_bool(resp.get("isBottom"), False) or len(batch) < page_size:
                 break
             offset += len(batch)
             remaining -= len(batch)
@@ -1484,11 +1486,10 @@ class TivoMindClient:
             payload["parentRecordingFolderItemId"] = parent_folder_id
         resp = await self._call_checked("recordingFolderItemSearch", payload)
         items: list[MindFolderItem] = []
-        for raw in resp.get("recordingFolderItem", []):
-            if isinstance(raw, dict):
-                parsed = _parse_folder_item(raw)
-                if parsed is not None:
-                    items.append(parsed)
+        for raw in _dict_items(resp.get("recordingFolderItem")):
+            parsed = _parse_folder_item(raw)
+            if parsed is not None:
+                items.append(parsed)
         return items
 
     async def async_play_recording(self, recording_id: str) -> None:

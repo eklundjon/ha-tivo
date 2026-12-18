@@ -82,9 +82,6 @@ class TivoMindCoordinator(DataUpdateCoordinator[MindState]):
 
         unsub = self.async_add_listener(_check)
         try:
-            _check()
-            if ready.is_set():
-                return True
             with suppress(TimeoutError):
                 await asyncio.wait_for(ready.wait(), timeout=max_wait)
             return ready.is_set()

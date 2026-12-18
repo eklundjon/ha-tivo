@@ -44,6 +44,7 @@ from custom_components.tivo.mind_client import (
     MindProgram,
     MindRecording,
     MindState,
+    TivoMindCommandError,
     TivoMindConnectionError,
 )
 
@@ -700,8 +701,11 @@ async def test_media_player_browse_and_play_error_paths(
         ENTITY_ID
     )
 
-    # The guide grid fails: fall back to the digital channel list, sorting odd numbers last.
-    mind.async_get_grid_now = AsyncMock(side_effect=TivoMindConnectionError("grid"))
+    # The box refuses the guide grid: fall back to the digital channel list,
+    # sorting odd numbers last.
+    mind.async_get_grid_now = AsyncMock(
+        side_effect=TivoMindCommandError("unsupported", "grid refused")
+    )
     mind.async_get_channels = AsyncMock(
         return_value=[
             MindChannel("odd", "odd", "WODD"),
@@ -711,6 +715,17 @@ async def test_media_player_browse_and_play_error_paths(
     )
     live = await entity.async_browse_media("live", "live")
     assert [c.media_content_id for c in live.children] == ["7.1", "odd"]
+
+    # A connection error doesn't fall back: the channel list would only time out too.
+    mind.async_get_grid_now = AsyncMock(side_effect=TivoMindConnectionError("grid timeout"))
+    mind.async_get_channels.reset_mock()
+    with pytest.raises(BrowseError) as err:
+        await entity.async_browse_media("live", "live")
+    assert str(err.value) == "Could not load the TiVo Live TV guide: grid timeout"
+    mind.async_get_channels.assert_not_called()
+    mind.async_get_grid_now = AsyncMock(
+        side_effect=TivoMindCommandError("unsupported", "grid refused")
+    )
 
     # Both lookups fail.
     mind.async_get_channels = AsyncMock(side_effect=TivoMindConnectionError("channels"))
