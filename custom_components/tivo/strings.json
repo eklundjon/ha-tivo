@@ -196,6 +196,9 @@
     "command_failed": {
       "message": "TiVo command {command} failed: {error}"
     },
+    "standby_ignored": {
+      "message": "The TiVo stayed on after two standby commands. Check the TV for an on-screen message that needs dismissing"
+    },
     "tune_failed": {
       "message": "Could not tune TiVo to channel {channel}: {error}"
     },

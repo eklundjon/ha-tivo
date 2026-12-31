@@ -207,9 +207,10 @@ async def test_remote_power_with_mind_ws_coordination(
     client.send_ircode.assert_not_awaited()
 
     # turn_off from liveCache sends TIVO, waits for Mind 'idle' event, then sends STANDBY.
+    # The box reports 'loopset' once it's in standby.
     async def _send_ircode(code: str) -> None:
-        if code == "TIVO":
-            mind_client._callback(MindState(connected=True, playback_type="idle"))
+        playback = "idle" if code == "TIVO" else "loopset"
+        mind_client._callback(MindState(connected=True, playback_type=playback))
 
     client.send_ircode = AsyncMock(side_effect=_send_ircode)
     with patch.object(
@@ -223,19 +224,19 @@ async def test_remote_power_with_mind_ws_coordination(
             {ATTR_ENTITY_ID: ENTITY_ID},
             blocking=True,
         )
-    wait_spy.assert_awaited_once_with(
-        "idle", max_wait=TivoRemoteEntity._turn_off_idle_timeout
-    )
+    assert wait_spy.await_args_list == [
+        call("idle", max_wait=TivoRemoteEntity._turn_off_idle_timeout),
+        call("loopset", max_wait=TivoRemoteEntity._turn_off_confirm_timeout),
+    ]
+    # Slowest confirmation on the bench was 2.62 s; resending sooner wakes the box.
+    assert TivoRemoteEntity._turn_off_confirm_timeout >= 4
     assert client.send_ircode.await_args_list == [call("TIVO"), call("STANDBY")]
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
-    # Unrelated Mind update while still 'idle' right after STANDBY does not flip back on.
-    mind_client._callback(MindState(connected=True, playback_type="idle", disk_used_kb=123))
-    await hass.async_block_till_done()
-    assert hass.states.get(ENTITY_ID).state == STATE_OFF
-
-    # Box enters standby ('loopset') -> stays off, and a second turn_off skips cleanly.
-    mind_client._callback(MindState(connected=True, playback_type="loopset"))
+    # Unrelated Mind update in standby stays off, and a second turn_off skips cleanly.
+    mind_client._callback(
+        MindState(connected=True, playback_type="loopset", disk_used_kb=123)
+    )
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
@@ -263,6 +264,69 @@ async def test_remote_power_with_mind_ws_coordination(
     )
     client.send_ircode.assert_awaited_once_with("STANDBY")
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+
+@pytest.mark.parametrize(
+    ("replies", "presses", "end_state"),
+    [
+        # First press lost, the resend works.
+        (["idle", "loopset"], 2, STATE_OFF),
+        # Someone goes to Live TV meanwhile: a second toggle isn't ours to send.
+        (["liveCache"], 1, STATE_ON),
+        # Mind drops out: can't tell, so assume the press worked.
+        ([None], 1, STATE_OFF),
+    ],
+)
+async def test_remote_turn_off_confirms_standby(
+    hass: HomeAssistant,
+    setup_integration_with_mak,
+    replies: list[str | None],
+    presses: int,
+    end_state: str,
+) -> None:
+    """turn_off resends STANDBY only while the box still reports TiVo Central."""
+    _entry, client, mind_client = setup_integration_with_mak
+    mind_client._callback(MindState(connected=True, playback_type="idle"))
+    pending = iter(replies)
+
+    async def _send_ircode(_code: str) -> None:
+        reply = next(pending)
+        mind_client._callback(
+            MindState(connected=reply is not None, playback_type=reply)
+        )
+
+    client.send_ircode = AsyncMock(side_effect=_send_ircode)
+    with patch.object(TivoRemoteEntity, "_turn_off_confirm_timeout", 0.01):
+        await hass.services.async_call(
+            REMOTE_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: ENTITY_ID},
+            blocking=True,
+        )
+    assert client.send_ircode.await_args_list == [call("STANDBY")] * presses
+    assert hass.states.get(ENTITY_ID).state == end_state
+
+
+async def test_remote_turn_off_reports_ignored_standby(
+    hass: HomeAssistant, setup_integration_with_mak
+) -> None:
+    """Two lost presses raise an error and leave the remote on."""
+    _entry, client, mind_client = setup_integration_with_mak
+    mind_client._callback(MindState(connected=True, playback_type="idle"))
+
+    with (
+        patch.object(TivoRemoteEntity, "_turn_off_confirm_timeout", 0.01),
+        pytest.raises(HomeAssistantError, match="stayed on after two standby") as err,
+    ):
+        await hass.services.async_call(
+            REMOTE_DOMAIN,
+            SERVICE_TURN_OFF,
+            {ATTR_ENTITY_ID: ENTITY_ID},
+            blocking=True,
+        )
+    assert err.value.translation_key == "standby_ignored"
+    assert client.send_ircode.await_args_list == [call("STANDBY")] * 2
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
 
 
 async def test_remote_restores_standby_across_restart(
