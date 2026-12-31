@@ -34,7 +34,7 @@ body:
     id: integration_version
     attributes:
       label: Integration version
-      description: In HACS, or in custom_components/tivo/manifest.json.
+      description: In the Marketplace (or HACS), or in custom_components/tivo/manifest.json.
       placeholder: 0.1.0
     validations:
       required: true

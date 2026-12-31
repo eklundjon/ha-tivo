@@ -3,7 +3,7 @@
 <!-- ha-marketplace:exclude-start -->
 <img src="custom_components/tivo/brand/icon@2x.png" alt="TiVo" width="120">
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![Home Assistant 2025.4+](https://img.shields.io/badge/Home%20Assistant-2025.4%2B-blue.svg)](https://www.home-assistant.io)
 [![Release](https://img.shields.io/github/v/release/eklundjon/ha-tivo)](https://github.com/eklundjon/ha-tivo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -36,18 +36,24 @@ Port 31339 (remote control) is the baseline and needs no MAK. Port 1502 (Mind We
 |---|---|---|---|
 | TiVo Roamio (Series 5), Bolt (Series 6), Edge (Series 7) | Expected | Likely, unconfirmed | Same Network Remote Control Protocol v1.1 on port 31339. Port 1502 is the same Mind RPC the Premiere has; [kmttg](https://github.com/lart2150/kmttg) added a port-1502 mode in late 2026, and its only test capture is from a Bolt. |
 | TiVo Series 3 (TiVo HD, Series3) | Expected | Not expected | Port 31339 as above. Mind RPC is Series 4 and later. |
-| Virgin Media TiVo boxes | Expected | Unknown | Port 31339 as above, with Virgin's own menu path for the setting (see Requirements). Channel formatting may differ. |
+| Virgin Media TiVo boxes | Expected | Unknown | Port 31339 as above, with Virgin's own menu path for the setting (see "You need" above). Channel formatting may differ. |
 
 If you try one of these, a [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with a diagnostics download is how it moves into the Verified table, whether everything works or not.
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### Marketplace or HACS
+It's in the default catalog of the Marketplace (and of HACS before it), so you can find it by name. The badge opens it directly:
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eklundjon&repository=ha-tivo&category=integration)
+[![Open this repository in your Home Assistant instance.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eklundjon&repository=ha-tivo&category=integration)
 
-The button opens this repository in Home Assistant's Marketplace (2026.11 and later) or in HACS (earlier versions). Until it's in the default catalog, add it as a custom repository: `https://github.com/eklundjon/ha-tivo`, category **Integration**. Then download it.
+### Marketplace (Home Assistant 2026.11 and later)
+
+Go to Settings → **Marketplace**, search for **TiVo**, open the one from `eklundjon/ha-tivo` and install it.
+
+### HACS (Home Assistant before 2026.11)
+
+Search HACS for **TiVo**, open the one from `eklundjon/ha-tivo` and click **Download**. When you update Home Assistant to 2026.11 or later, it moves to the Marketplace along with everything else HACS installed, and keeps getting updates.
 
 ### Manual
 
@@ -70,7 +76,7 @@ To change the IP, port, display name, or MAK later (including adding or removing
 
 ## TiVo Remote card
 
-The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-remote-card`) with no separate HACS install or build step. It registers itself automatically in storage-mode dashboards and appears in the card picker as **TiVo Remote** (and under "By entity" suggestions on Home Assistant 2026.6+).
+The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-remote-card`) with no separate download or build step. It registers itself automatically in storage-mode dashboards and appears in the card picker as **TiVo Remote** (and under "By entity" suggestions on Home Assistant 2026.6+).
 
 Pick one TiVo `remote` entity in the visual editor, and the card automatically finds the sibling entities on the same device:
 
@@ -219,7 +225,7 @@ actions:
 
 ## Troubleshooting
 
-- **"Network Remote Control is off" repair:** the box answered but refused port 31339, which it does when **Allow Network Remote Control** is off (see Requirements for where the setting lives). Home Assistant raises the repair after about 90 seconds of refusals, so a box that's still booting doesn't trip it. It keeps retrying, reconnects once the setting is back on, and clears the repair on its own. An unreachable or unplugged box times out instead and doesn't raise this repair.
+- **"Network Remote Control is off" repair:** the box answered but refused port 31339, which it does when **Allow Network Remote Control** is off (see "You need" at the top for where the setting lives). Home Assistant raises the repair after about 90 seconds of refusals, so a box that's still booting doesn't trip it. It keeps retrying, reconnects once the setting is back on, and clears the repair on its own. An unreachable or unplugged box times out instead and doesn't raise this repair.
 - **Diagnostics:** Settings → Devices & services → TiVo, then ⋮ on the entry → **Download diagnostics**. It starts with a `capabilities` summary (model, firmware, whether port 31339 and port 1502 answer, and the box's `maxMindVersion`), then device model/firmware, favorites options, port-31339 and Mind WebSocket state, and the last 50 raw port-31339 lines, with the host/IP, MAK, TSN, `body_id`, and unique ID redacted.
   Without a MAK, downloading diagnostics opens and closes a bare WebSocket to port 1502 (no MAK is sent) to see whether the box offers it.
 - **"This TiVo doesn't offer the Mind service on port 1502":** the box answered on port 31339 but refused port 1502, or something other than the Mind WebSocket answered there. Leave the MAK blank. A [device support report](https://github.com/eklundjon/ha-tivo/issues/new?template=device_support.yml) with the model and firmware helps fill in the table above.
