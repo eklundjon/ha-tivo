@@ -323,3 +323,69 @@ describe("computeRenderSignature", () => {
     assert.notEqual(computeRenderSignature(hass, cfg, ""), sig3);
   });
 });
+
+describe("remote buttons", () => {
+  it("sends the same key as the IR remote for the TiVo, Live TV, Guide and My Shows buttons", async (t) => {
+    const defined = new Map();
+    const stubs = {
+      HTMLElement: class {
+        attachShadow() {
+          let buttons = [];
+          this.shadowRoot = {
+            set innerHTML(html) {
+              buttons = [...html.matchAll(/data-cmd="([^"]*)" aria-label="([^"]*)"/g)].map(
+                ([, cmd, label]) => ({
+                  label,
+                  dataset: { cmd },
+                  addEventListener(_type, handler) {
+                    this.click = handler;
+                  },
+                })
+              );
+            },
+            querySelector: () => null,
+            querySelectorAll: (selector) => (selector === "button[data-cmd]" ? buttons : []),
+          };
+        }
+      },
+      customElements: {
+        get: (tag) => defined.get(tag),
+        define: (tag, cls) => defined.set(tag, cls),
+        whenDefined: async (tag) => defined.get(tag),
+      },
+      window: {},
+    };
+    for (const [name, value] of Object.entries(stubs)) {
+      const original = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+      t.after(() => {
+        if (original) Object.defineProperty(globalThis, name, original);
+        else delete globalThis[name];
+      });
+    }
+    // The query string loads a second copy, which sees HTMLElement and defines the card.
+    await import("../../custom_components/tivo/www/tivo-remote-card.js?with-dom");
+
+    const sent = [];
+    const hass = makeHass();
+    hass.callService = async (domain, service, data) => {
+      sent.push([domain, service, data.command]);
+    };
+    const card = new (defined.get("tivo-remote-card"))();
+    card.setConfig({ entity: "remote.living_room_hypnotoad" });
+    card.hass = hass;
+
+    for (const label of ["TiVo Central", "Live TV", "Guide", "My Shows"]) {
+      card.shadowRoot
+        .querySelectorAll("button[data-cmd]")
+        .find((button) => button.label === label)
+        .click();
+    }
+    assert.deepEqual(sent, [
+      ["remote", "send_command", "TIVO"],
+      ["remote", "send_command", "LIVETV"],
+      ["remote", "send_command", "GUIDE"],
+      ["remote", "send_command", "NOWSHOWING"],
+    ]);
+  });
+});

@@ -1306,15 +1306,15 @@ if (typeof HTMLElement !== "undefined") {
               <div class="remote-deck">
                 <div class="crown" role="group" aria-label="TiVo screens">
                   <div class="crown-col">
-                    <button type="button" class="hw crown-btn crown-tl" data-cmd="TELEPORT LIVETV" aria-label="Live TV">Live TV</button>
+                    <button type="button" class="hw crown-btn crown-tl" data-cmd="LIVETV" aria-label="Live TV">Live TV</button>
                     <button type="button" class="hw crown-btn crown-bl" data-cmd="INFO" aria-label="Info" title="Info">Info</button>
                   </div>
-                  <button type="button" class="hw tivo-bubble" data-cmd="TELEPORT TIVO" aria-label="TiVo Central" title="TiVo Central">
+                  <button type="button" class="hw tivo-bubble" data-cmd="TIVO" aria-label="TiVo Central" title="TiVo Central">
                     ${ICONS.tivoWordmark}
                   </button>
                   <div class="crown-col">
-                    <button type="button" class="hw crown-btn crown-tr" data-cmd="TELEPORT GUIDE" aria-label="Guide">Guide</button>
-                    <button type="button" class="hw crown-btn crown-br" data-cmd="TELEPORT NOWPLAYING" aria-label="My Shows" title="My Shows">My Shows</button>
+                    <button type="button" class="hw crown-btn crown-tr" data-cmd="GUIDE" aria-label="Guide">Guide</button>
+                    <button type="button" class="hw crown-btn crown-br" data-cmd="NOWSHOWING" aria-label="My Shows" title="My Shows">My Shows</button>
                   </div>
                 </div>
 
