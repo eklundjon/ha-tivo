@@ -55,6 +55,10 @@ _TURN_OFF_SETTLE_DELAY = 2.0
 # With a MAK, wait for Mind's "idle" (TiVo Central) instead, which arrived 1.3-1.5 s
 # after TIVO on the bench, up to this long.
 _TURN_OFF_IDLE_TIMEOUT = 3.0
+# In standby, Mind goes from "idle" to "loopset", 2.3-2.6 s after STANDBY on the bench.
+# STANDBY is a toggle, so resending before a slow "loopset" shows up would wake the box:
+# keep this well above the bench numbers.
+_TURN_OFF_CONFIRM_TIMEOUT = 5.0
 
 
 async def async_setup_entry(
@@ -81,6 +85,7 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
     _attr_assumed_state = True
     _turn_off_settle_delay: float = _TURN_OFF_SETTLE_DELAY
     _turn_off_idle_timeout: float = _TURN_OFF_IDLE_TIMEOUT
+    _turn_off_confirm_timeout: float = _TURN_OFF_CONFIRM_TIMEOUT
 
     def __init__(
         self,
@@ -215,7 +220,12 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
             self._powering_off = False
 
     async def _async_power_off(self, mind: MindState | None) -> None:
-        """Land on TiVo Central if needed, then send IRCODE STANDBY."""
+        """Land on TiVo Central if needed, then send IRCODE STANDBY.
+
+        The box sometimes drops a STANDBY press. When Mind reports TiVo Central
+        ("idle") beforehand, wait for it to leave and resend once if it doesn't.
+        From any other screen, or without a MAK, assume the press worked.
+        """
         client = self.coordinator.client
         need_central = mind is None or mind.playback_type != "idle"
 
@@ -239,28 +249,56 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
             elif self._turn_off_settle_delay > 0:
                 await asyncio.sleep(self._turn_off_settle_delay)
 
-        try:
-            await client.send_ircode("STANDBY")
-        except (TivoCommandError, TivoConnectionError) as err:
-            # IRCODE TIVO went through, so the box is awake on TiVo Central.
-            if need_central and not self._assumed_on:
-                self._assumed_on = True
-                self.async_write_ha_state()
+        can_confirm = self._mind_reports_central()
+        for _attempt in range(2):
+            try:
+                await client.send_ircode("STANDBY")
+            except (TivoCommandError, TivoConnectionError) as err:
+                # IRCODE TIVO went through, so the box is awake on TiVo Central.
+                if need_central and not self._assumed_on:
+                    self._assumed_on = True
+                    self.async_write_ha_state()
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="command_failed",
+                    translation_placeholders={
+                        "command": "IRCODE STANDBY",
+                        "error": str(err),
+                    },
+                ) from err
+
+            if not can_confirm or self._mind_coordinator is None:
+                break
+            await self._mind_coordinator.async_wait_for_playback_type(
+                "loopset", max_wait=self._turn_off_confirm_timeout
+            )
+            # Resend only while the box still says TiVo Central. If the connection
+            # dropped or someone changed the screen, another toggle could wake it.
+            if not self._mind_reports_central():
+                break
+        else:
+            self._assumed_on = True
+            self.async_write_ha_state()
             raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="command_failed",
-                translation_placeholders={
-                    "command": "IRCODE STANDBY",
-                    "error": str(err),
-                },
-            ) from err
+                translation_domain=DOMAIN, translation_key="standby_ignored"
+            )
 
         self._last_status_seq = self.coordinator.data.status_seq
         active_mind = self._active_mind_state()
         if active_mind is not None:
             self._last_mind_playback_type = active_mind.playback_type
-        self._assumed_on = False
+        # Someone may have gone to Live TV or a recording while we waited.
+        self._assumed_on = (
+            can_confirm
+            and active_mind is not None
+            and active_mind.playback_type in _AWAKE_MIND_PLAYBACK_TYPES
+        )
         self.async_write_ha_state()
+
+    def _mind_reports_central(self) -> bool:
+        """Return True if Mind is connected and reports TiVo Central."""
+        mind = self._active_mind_state()
+        return mind is not None and mind.playback_type == "idle"
 
     def _track_command_power_effect(self, cleaned: str) -> None:
         """Update assumed power state only for commands known to wake or toggle standby."""

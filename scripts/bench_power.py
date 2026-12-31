@@ -11,6 +11,7 @@ Usage (TIVO_HOST and TIVO_MAK from the environment or .env):
     .venv/bin/python scripts/bench_power.py delay 0.5 1.0   # minimum TIVO -> STANDBY delay
     (BENCH_STARTS=standby,live,central and BENCH_REPEAT=3 widen the sweep)
     .venv/bin/python scripts/bench_power.py livetv     # does LIVETV leave a recording?
+    .venv/bin/python scripts/bench_power.py confirm    # does Mind confirm STANDBY, and is a resend safe?
     .venv/bin/python scripts/bench_power.py restore 18.1
 """
 
@@ -218,6 +219,75 @@ async def bench_livetv(b: Bench) -> None:
     print(f"   RESULT IRCODE LIVETV during playback: playback={b.playback} (Live TV after {took}s); 31339 pushed {pushed or 'nothing'}")
 
 
+async def is_awake(b: Bench) -> bool:
+    """Tell standby from a loopset menu: only an awake box answers TELEPORT LIVETV."""
+    n_before = len(b.lines)
+    await b.send("TELEPORT LIVETV")
+    for _ in range(80):
+        if any(line == "LIVETV_READY" for _, line in b.lines[n_before:]):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def bench_confirm(b: Bench, repeat: int) -> None:
+    """Time STANDBY -> loopset, then lose presses on purpose and resend."""
+    if b._read_task.done():
+        print("   ABORT: port 31339 is held by another client")
+        return
+    if b.playback == "recording" or b.mind.state.in_progress:
+        print("   ABORT: the box is playing or recording something")
+        return
+    began = b.playback
+    if began == STANDBY:
+        began = LIVE if await is_awake(b) else STANDBY
+    took: list[float | None] = []
+
+    async def standby_and_time(label: str) -> None:
+        await b.send("IRCODE STANDBY")
+        secs = await b.wait_for(STANDBY, 10)
+        await asyncio.sleep(1.5)
+        took.append(secs)
+        print(f"   RESULT STANDBY from {label}: loopset after {secs and round(secs, 2)}s, then {b.playback}")
+
+    try:
+        print("\n== How long after STANDBY does Mind report loopset?")
+        for i in range(repeat):
+            if i % 2:
+                await b.to_live()
+            await b.send("IRCODE TIVO")
+            if await b.wait_for(CENTRAL, 8) is None:
+                raise RuntimeError(f"never reached TiVo Central (now {b.playback})")
+            await standby_and_time("Central (via Live TV)" if i % 2 else "Central (via standby)")
+        await to_central(b)
+        await b.send("IRCODE NOWSHOWING")
+        await asyncio.sleep(3)
+        await standby_and_time(f"My Shows ({b.playback})")
+
+        print("\n== After a lost STANDBY, does a resend work?")
+        for _ in range(repeat):
+            await b.to_live()
+            await b.send("IRCODE TIVO")
+            await asyncio.sleep(0.5)
+            await b.send("IRCODE STANDBY")
+            after = await b.settle(4)
+            if after != CENTRAL:
+                print(f"   RESULT press not lost (now {after})")
+                continue
+            await standby_and_time("Central, resent after a lost press")
+        good = [t for t in took if t is not None]
+        print(f"   SUMMARY {len(good)}/{len(took)} confirmed; slowest {max(good, default=0):.2f}s")
+        print(f"   RESULT answers TELEPORT LIVETV at the end: {await is_awake(b)}")
+    finally:
+        # Wake to Live TV first: it also flushes a teleport queued in standby.
+        await b.to_live()
+        if began == STANDBY:
+            await b.to_standby()
+        elif began == CENTRAL:
+            await to_central(b)
+        print(f"   RESTORED to {began}; now {b.playback}")
+
+
 async def restore(b: Bench, channel: str) -> None:
     print(f"\n== Restoring Live TV on {channel}")
     await b.to_live()
@@ -242,6 +312,8 @@ async def main() -> None:
                 await bench_delay(b, delays, starts, repeat)
             elif what == "livetv":
                 await bench_livetv(b)
+            elif what == "confirm":
+                await bench_confirm(b, int(os.environ.get("BENCH_REPEAT", "6")))
             elif what == "restore":
                 await restore(b, sys.argv[2])
         finally:
