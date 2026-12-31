@@ -246,7 +246,7 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
                 await self._mind_coordinator.async_wait_for_playback_type(
                     "idle", max_wait=self._turn_off_idle_timeout
                 )
-            elif self._turn_off_settle_delay > 0:
+            else:
                 await asyncio.sleep(self._turn_off_settle_delay)
 
         can_confirm = self._mind_reports_central()
@@ -357,8 +357,11 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
                     await client.send_command(cleaned)
                 else:
                     await client.send_ircode(cleaned)
-            except TivoCommandError as err:
-                if err.code in _VALIDATION_ERROR_CODES:
+            except (TivoCommandError, TivoConnectionError) as err:
+                if (
+                    isinstance(err, TivoCommandError)
+                    and err.code in _VALIDATION_ERROR_CODES
+                ):
                     raise ServiceValidationError(
                         translation_domain=DOMAIN,
                         translation_key="invalid_command",
@@ -367,15 +370,6 @@ class TivoRemoteEntity(TivoEntity, RestoreEntity, RemoteEntity):
                             "detail": err.detail,
                         },
                     ) from err
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN,
-                    translation_key="command_failed",
-                    translation_placeholders={
-                        "command": raw_cmd,
-                        "error": err.detail,
-                    },
-                ) from err
-            except TivoConnectionError as err:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="command_failed",

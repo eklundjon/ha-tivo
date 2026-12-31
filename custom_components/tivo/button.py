@@ -70,16 +70,7 @@ class TivoFavoriteButton(TivoEntity, ButtonEntity):
         """Tune the TiVo to this favorite channel (auto-entering Live TV if needed)."""
         try:
             await self.coordinator.client.tune_channel(self._favorite.channel)
-        except TivoCommandError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="tune_failed",
-                translation_placeholders={
-                    "channel": self._favorite.channel,
-                    "error": err.detail,
-                },
-            ) from err
-        except TivoConnectionError as err:
+        except (TivoCommandError, TivoConnectionError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="tune_failed",

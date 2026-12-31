@@ -461,10 +461,6 @@ class TivoClient:
     async def _read_until_eof(self) -> None:
         """Drain CR-terminated lines from the active StreamReader until EOF."""
         assert self._reader is not None
-        # Process any complete lines already buffered before awaiting more bytes.
-        for line in self._extract_lines(self._buffer):
-            self._handle_line(line)
-
         while not self._stopping:
             chunk = await self._reader.read(4096)
             if not chunk:

@@ -163,8 +163,6 @@ def mind_error_kind(err: BaseException) -> str:
     """Classify a Mind connection failure for diagnostics (never includes the host)."""
     if isinstance(err, TivoMindAuthError):
         return "auth_rejected"
-    if isinstance(err, TivoMindUnsupportedError):
-        return "unsupported"
     if isinstance(err, aiohttp.WSServerHandshakeError):
         return "handshake_failed"
     if isinstance(err, ConnectionRefusedError) or (
@@ -174,8 +172,6 @@ def mind_error_kind(err: BaseException) -> str:
         return "refused"
     if isinstance(err, TimeoutError):
         return "timeout"
-    if isinstance(err, TivoMindCommandError):
-        return "command_error"
     if err.__cause__ is not None and err.__cause__ is not err:
         return mind_error_kind(err.__cause__)
     return "connection_error"
@@ -839,7 +835,6 @@ class TivoMindClient:
                 TimeoutError,
                 OSError,
                 TivoMindConnectionError,
-                TivoMindCommandError,
             ) as err:
                 self._update_state(notify=False, last_error=mind_error_kind(err))
                 if not self._unavailable_logged:
@@ -1075,17 +1070,23 @@ class TivoMindClient:
             session_id=self._session_id,
             monitor=monitor,
         )
+        answered = False
         try:
             await ws.send_str(frame)
             async with asyncio.timeout(self._request_timeout):
-                return await fut
+                resp = await fut
+            answered = True
+            return resp
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
-            self._waiters.pop(rpc_id, None)
-            if monitor:
-                self._monitors.pop(rpc_id, None)
             raise TivoMindConnectionError(
                 f"Mind RPC {request_type} failed: {err}"
             ) from err
+        finally:
+            # Also runs when the caller is cancelled. An answered monitor stays
+            # registered for its pushes.
+            self._waiters.pop(rpc_id, None)
+            if monitor and not answered:
+                self._monitors.pop(rpc_id, None)
 
     async def _call_checked(
         self, request_type: str, payload: dict[str, Any]

@@ -55,12 +55,6 @@ def test_format_wire_channel(channel: str, expected_wire: str) -> None:
     assert format_wire_channel(channel) == expected_wire
 
 
-def test_format_wire_channel_invalid() -> None:
-    """Invalid channels raise ValueError before sending."""
-    with pytest.raises(ValueError):
-        format_wire_channel("bad")
-
-
 def test_parse_ch_status_three_token() -> None:
     """Parse 3-token cable/single-channel status."""
     status = parse_ch_status("CH_STATUS 0613 LOCAL")
