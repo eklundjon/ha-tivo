@@ -3,7 +3,7 @@
 <!-- ha-marketplace:exclude-start -->
 <img src="custom_components/tivo/brand/icon@2x.png" alt="TiVo" width="120">
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 [![Home Assistant 2025.4+](https://img.shields.io/badge/Home%20Assistant-2025.4%2B-blue.svg)](https://www.home-assistant.io)
 [![Release](https://img.shields.io/github/v/release/eklundjon/ha-tivo)](https://github.com/eklundjon/ha-tivo/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -43,11 +43,17 @@ If you try one of these, a [device support report](https://github.com/eklundjon/
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-### Marketplace or HACS
+It's in the default catalog of the Marketplace (and of HACS before it), so you can find it by name. The badge opens it directly:
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eklundjon&repository=ha-tivo&category=integration)
+[![Open this repository in your Home Assistant instance.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=eklundjon&repository=ha-tivo&category=integration)
 
-The button opens this repository in Home Assistant's Marketplace (2026.11 and later) or in HACS (earlier versions). Until it's in the default catalog, add it as a custom repository: `https://github.com/eklundjon/ha-tivo`, category **Integration**. Then download it.
+### Marketplace (Home Assistant 2026.11 and later)
+
+Go to Settings → **Marketplace**, search for **TiVo**, open the one from `eklundjon/ha-tivo` and install it.
+
+### HACS (Home Assistant before 2026.11)
+
+Search HACS for **TiVo**, open the one from `eklundjon/ha-tivo` and click **Download**. When you update Home Assistant to 2026.11 or later, it moves to the Marketplace along with everything else HACS installed, and keeps getting updates.
 
 ### Manual
 
@@ -70,7 +76,7 @@ To change the IP, port, display name, or MAK later (including adding or removing
 
 ## TiVo Remote card
 
-The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-remote-card`) with no separate HACS install or build step. It registers itself automatically in storage-mode dashboards and appears in the card picker as **TiVo Remote** (and under "By entity" suggestions on Home Assistant 2026.6+).
+The integration bundles a skeuomorphic peanut-style Lovelace card (`custom:tivo-remote-card`) with no separate download or build step. It registers itself automatically in storage-mode dashboards and appears in the card picker as **TiVo Remote** (and under "By entity" suggestions on Home Assistant 2026.6+).
 
 Pick one TiVo `remote` entity in the visual editor, and the card automatically finds the sibling entities on the same device:
 
