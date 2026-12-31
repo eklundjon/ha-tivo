@@ -102,7 +102,7 @@ Requests sent with `ResponseCount: multiple` return an initial snapshot with `Is
   - `"liveCache"` - watching Live TV. Includes `channelIdentifier` (`channelNumber`, `stationId`, `sourceType`), `offerId`, `collectionId`, `contentId`, `activeAudioStream`, `availableAudioStream`. If the foreground live channel is actively being recorded, `recordingId` is also populated.
   - `"recording"` - playing back a recorded show from My Shows / Suggestions. Includes **`recordingId`** (`"tivo:rc.<id>"`), `collectionId`, `contentId`, `offerId`, `channelIdentifier`, and audio streams. Follow up with `recordingSearch` by `recordingId` for full title/episode/description metadata.
   - `"loopset"` - TiVo menu background video loop or standby screen.
-  - `"idle"` - non-video UI screen (e.g. TiVo Central).
+  - `"idle"` - non-video UI screen (e.g. TiVo Central, My Shows).
 
 #### 3. `videoPlaybackInfoEventRegister` - real-time transport state and position
 - **Request:** `{"throttleDelay": 1000}` (`ResponseCount: multiple`, no `bodyId` required).
@@ -212,6 +212,9 @@ Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `313
 | `IRCODE LIVETV` | Recording playback | Leaves playback for Live TV (`liveCache` after ~1.9 s) |
 | `IRCODE TIVO`, then `IRCODE STANDBY` under ~1 s later | Standby, TiVo Central, Live TV | `STANDBY` is often lost (11 of 16 trials) and the box stays on TiVo Central; see the delay sweep below |
 | `IRCODE CLEAR`, `TELEPORT TIVO` | Standby | Ignored |
+| `IRCODE GUIDE`, `IRCODE NOWSHOWING` | Standby | Ignored (no Mind transition, and `TELEPORT LIVETV` 5 s later got no `LIVETV_READY`) |
+| `IRCODE GUIDE` | TiVo Central | Opens the Guide over live video (`liveCache` after ~3.2 s) |
+| `IRCODE NOWSHOWING` | TiVo Central | Opens My Shows, which reports `idle`, same as TiVo Central |
 | `TELEPORT LIVETV` | Standby | No `LIVETV_READY`; queued and fires on the *next* wake |
 | `SETCH` | Standby, recording playback | `CH_FAILED NO_LIVE` |
 | `SETCH` | ~1 s after `IRCODE LIVETV` wake | Succeeds |
@@ -223,7 +226,7 @@ Bench-tested on Series 4 Premiere (`20.7.4d.RC15-746-2-746`) with both port `313
 
 Key takeaways and guard rails:
 
-- **Standby visibility:** port `31339` stays connected and silent through standby and wake-to-Central. Port `1502` reports `whatsOn` `loopset` with zeroed playback info (`end=0, position=0, speed=0`) in standby - identical to Settings, To Do List, Season Pass, Wishlist, History, Suggestions, and Music. Waking emits `idle` (TiVo Central) or `liveCache` (Live TV), so transitions *out* of standby are observable while transitions *into* standby (e.g. via the physical remote) are not.
+- **Standby visibility:** port `31339` stays connected and silent through standby and wake-to-Central. Port `1502` reports `whatsOn` `loopset` with zeroed playback info (`end=0, position=0, speed=0`) in standby - identical to Settings, To Do List, Season Pass, Wishlist, History, Suggestions, and Music. Waking emits `idle` (TiVo Central) or `liveCache` (Live TV), so transitions *out* of standby are observable while transitions *into* standby (e.g. via the physical remote) are not. That said, `TELEPORT LIVETV` tells the two apart if you don't mind the side effects: an awake box answers `LIVETV_READY` and goes to Live TV, while a box in standby says nothing (and the teleport fires on the next wake).
 - **When port `31339` pushes `CH_STATUS`:** only when the channel on screen changes (`SETCH`, a tuner swap, channel up/down), plus once per connection the first time a channel is known - on connect if the box is on Live TV, otherwise on the first arrival at Live TV. After that, waking to Live TV (`IRCODE LIVETV`, the `STANDBY` toggle), going from TiVo Central to Live TV, or leaving recording playback sends nothing as long as the channel is the one last reported. So without a MAK, a wake from the physical remote is invisible until the channel changes. A tuner swap onto a channel being recorded sends `LOCAL`, then `RECORDING` ~0.2 s later.
 - **Discrete power sequence:** `IRCODE TIVO` → wait for TiVo Central (`idle` on port `1502`, 1.3-1.5 s after `TIVO` in every trial, or a fixed delay without a MAK) → `IRCODE STANDBY` puts the box into standby reliably from either awake or standby without blindly toggling. Never use `uiNavigate x-tivo:classicui:standby`, because calling it while the box is already in standby wedges network wake. Sending `STANDBY` the moment `idle` arrives worked 6/6. For the fixed delay, `scripts/bench_power.py delay` swept `TIVO` → `STANDBY` gaps (2026-12-03):
 
@@ -235,6 +238,8 @@ Key takeaways and guard rails:
   | 1.25-2.0 s | 6/6 | 6/6 | 3/3 |
 
   So ~1 s is the floor, with no headroom. Without a MAK the integration waits 2 s, which leaves some room for a busy box (e.g. recording on both tuners), though these trials didn't cover one. With a MAK it waits for `idle` instead, up to 3 s.
+- **My Shows is `NOWSHOWING`:** as an `IRCODE`, that is; `NOWPLAYING` is the `TELEPORT` name for the same screen. The factory remote doesn't have the button, but the box accepts the key.
+- **Message pop-ups might swallow keys:** with a new-message dialog (accept/delete) up over TiVo Central, `IRCODE GUIDE` did nothing visible to Mind, and an `IRCODE STANDBY` was lost ~1.5 s after `idle` arrived. `GUIDE` worked once the dialog was dismissed. We suspect the dialog, but haven't reproduced it. If so, `remote.turn_off` could leave the box on while Home Assistant shows it off.
 - **Connection lifetime:** a port `1502` connection with `multiple` subscriptions and the client's 30 s WebSocket heartbeat stayed open for 24 hours (2026-12-03 23:12 to 2026-12-04 15:12). It dropped twice, at 03:51 and 03:54, and reconnected and re-subscribed within 6 s each time. Both drops came from the test host (a Mac on Wi-Fi resetting its interface during an internet outage), not the TiVo. So the box doesn't reap idle sessions on any timescale that matters.
 - **Only navigate to verified `uiNavigate` URIs:** `uiDestinationInstanceSearch` advertises URIs for uninstalled apps, and navigating to an uninstalled destination (`x-tivo:classicui:photo`) hung the test Premiere until the hardware watchdog rebooted it (followed by a slow multi-cycle startup recovery). `showcase` and `showcasegrid` returned errors; other unverified destinations (`systeminfo`, `messages`, `troubleshooting`, `timechannel`) were not tested. Keep `ha-tivo` restricted to verified URIs (`x-tivo:classicui:playback`) and never expose an arbitrary `uiNavigate` URI service.
 
