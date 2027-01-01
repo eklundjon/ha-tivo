@@ -44,16 +44,9 @@ _TELEPORT_SOURCES: dict[str, str] = {
     "My Shows": "NOWPLAYING",
 }
 
-_VALIDATION_ERROR_CODES = frozenset(
-    {
-        "INVALID_COMMAND",
-        "INVALID_KEY",
-        "INVALID_TELEPORT",
-        "MISSING_TELEPORT_NAME",
-        "MISSING_CHANNEL",
-        "MALFORMED_CHANNEL",
-        "INVALID_CHANNEL",
-    }
+# Tuning errors that mean the requested channel itself was bad.
+_BAD_CHANNEL_CODES = frozenset(
+    {"MISSING_CHANNEL", "MALFORMED_CHANNEL", "INVALID_CHANNEL"}
 )
 
 _BASE_FEATURES = (
@@ -465,8 +458,8 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
         target = fav.channel if fav is not None else media_id
         try:
             await self.coordinator.client.tune_channel(target)
-        except TivoCommandError as err:
-            if err.code in _VALIDATION_ERROR_CODES:
+        except (TivoCommandError, TivoConnectionError) as err:
+            if isinstance(err, TivoCommandError) and err.code in _BAD_CHANNEL_CODES:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="invalid_command",
@@ -475,12 +468,6 @@ class TivoMediaPlayerEntity(TivoEntity, MediaPlayerEntity):
                         "detail": err.detail,
                     },
                 ) from err
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="tune_failed",
-                translation_placeholders={"channel": target, "error": err.detail},
-            ) from err
-        except TivoConnectionError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="tune_failed",

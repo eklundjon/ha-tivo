@@ -1037,7 +1037,7 @@ if (typeof HTMLElement !== "undefined") {
         this._built = true;
         this._init();
       } else {
-        for (const el of this._fields ?? []) {
+        for (const el of this._fields) {
           el.hass = hass;
         }
       }
@@ -1055,10 +1055,10 @@ if (typeof HTMLElement !== "undefined") {
     }
 
     _syncFields() {
-      if (this._entityPicker) this._entityPicker.value = this._config?.entity ?? "";
-      if (this._titleField) this._titleField.value = this._config?.title ?? "";
-      if (this._headerField) this._headerField.value = this._config?.show_header !== false;
-      if (this._favoritesField) this._favoritesField.value = this._config?.show_favorites !== false;
+      this._entityPicker.value = this._config?.entity ?? "";
+      this._titleField.value = this._config?.title ?? "";
+      this._headerField.value = this._config?.show_header !== false;
+      this._favoritesField.value = this._config?.show_favorites !== false;
     }
 
     _init() {
@@ -1089,7 +1089,7 @@ if (typeof HTMLElement !== "undefined") {
       this._fields.push(title);
       this.appendChild(title);
 
-      const addToggle = (label, key, defaultVal) => {
+      const addToggle = (label, key) => {
         const el = document.createElement("ha-selector");
         el.label = label;
         el.selector = { boolean: {} };
@@ -1099,12 +1099,11 @@ if (typeof HTMLElement !== "undefined") {
         });
         this._fields.push(el);
         this.appendChild(el);
-        if (this._config?.[key] === undefined) el.value = defaultVal;
         return el;
       };
 
-      this._headerField = addToggle("Show status bar", "show_header", true);
-      this._favoritesField = addToggle("Show favorite channels", "show_favorites", true);
+      this._headerField = addToggle("Show status bar", "show_header");
+      this._favoritesField = addToggle("Show favorite channels", "show_favorites");
 
       if (this._hass) {
         for (const el of this._fields) el.hass = this._hass;
@@ -1203,7 +1202,6 @@ if (typeof HTMLElement !== "undefined") {
     }
 
     _render() {
-      if (!this._config) return;
       const entityId = this._config.entity;
       const states = this._hass?.states ?? {};
       const remoteState = entityId ? states[entityId] : null;

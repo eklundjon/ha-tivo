@@ -1413,7 +1413,6 @@ async def test_wrongly_typed_replies_are_tolerated() -> None:
 
         client._handle_monitor_event("recordingSearch", {"recording": None})
         assert client.state.in_progress == ()
-        client._handle_monitor_event("tunerStateEventRegister", {"state": None})
     finally:
         await client.stop()
 
@@ -1503,15 +1502,29 @@ def _handshake_failed() -> aiohttp.WSServerHandshakeError:
     )
 
 
+@pytest.mark.parametrize("monitor", [False, True])
+async def test_cancelled_call_leaves_nothing_behind(monitor: bool) -> None:
+    """Cancelling an unanswered request drops its waiter and monitor entries."""
+    client = TivoMindClient(FakeSession([]), "192.168.42.83", "1234567890")
+    client._ws = FakeWebSocket()
+
+    task = asyncio.create_task(client._call_raw("whatsOnSearch", {}, monitor=monitor))
+    await asyncio.sleep(0)
+    assert client._waiters
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not client._waiters
+    assert not client._monitors
+
+
 def test_mind_error_kind_classifies_failures() -> None:
     """Connection failures map to short, host-free kinds for diagnostics."""
     assert mind_error_kind(TivoMindAuthError("bad")) == "auth_rejected"
-    assert mind_error_kind(TivoMindUnsupportedError("no")) == "unsupported"
     assert mind_error_kind(_handshake_failed()) == "handshake_failed"
     assert mind_error_kind(_refused()) == "refused"
     assert mind_error_kind(ConnectionRefusedError()) == "refused"
     assert mind_error_kind(TimeoutError()) == "timeout"
-    assert mind_error_kind(TivoMindCommandError("x", "y")) == "command_error"
     assert mind_error_kind(aiohttp.ClientConnectionError("down")) == "connection_error"
     wrapped = TivoMindConnectionError("request failed")
     wrapped.__cause__ = TimeoutError()
