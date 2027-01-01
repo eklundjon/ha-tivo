@@ -6,7 +6,7 @@
 export const DEFAULT_GRID_OPTIONS = Object.freeze({
   columns: 12,
   rows: "auto",
-  min_columns: 6,
+  min_columns: 9,
 });
 
 export function esc(value) {
@@ -919,12 +919,28 @@ const STYLES = `
     letter-spacing: 0.08em;
     color: var(--secondary-text-color);
   }
+  /* Flex, because a grid can't center a partly filled last row. The column
+     count comes from the card's width and keeps tiles at least 76px wide. */
   .favorites-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    --fav-cols: 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 8px;
   }
+  @container (min-width: 266px) { .favorites-grid { --fav-cols: 3; } }
+  @container (min-width: 350px) { .favorites-grid { --fav-cols: 4; } }
+  @container (min-width: 442px) { .favorites-grid { --fav-cols: 5; } }
+  @container (min-width: 526px) { .favorites-grid { --fav-cols: 6; } }
+  @container (min-width: 610px) { .favorites-grid { --fav-cols: 7; } }
+  @container (min-width: 694px) { .favorites-grid { --fav-cols: 8; } }
+  @container (min-width: 778px) { .favorites-grid { --fav-cols: 9; } }
+  @container (min-width: 862px) { .favorites-grid { --fav-cols: 10; } }
   button.fav-tile {
+    box-sizing: border-box;
+    /* The 0.1px keeps rounding from wrapping a full row early. */
+    flex: 0 0 calc((100% - (var(--fav-cols) - 1) * 8px) / var(--fav-cols) - 0.1px);
+    min-width: 0;
     border-radius: 12px;
     flex-direction: column;
     padding: 7px 6px;
@@ -994,7 +1010,7 @@ const STYLES = `
     }
   }
 
-  @container (max-width: 345px) {
+  @container (max-width: 360px) {
     .layout { padding: 10px; gap: 10px; }
     .peanut-shell { padding: 18px 12px 24px; }
     .crown { grid-template-columns: 70px auto 70px; gap: 6px; padding: 0; }
@@ -1012,6 +1028,21 @@ const STYLES = `
     .skip-row { grid-template-columns: 82px 82px; gap: 10px; }
     button.tivo-bubble { width: 98px; height: 62px; }
     button.tivo-bubble svg.tivo-wordmark { width: 80px; height: 50px; }
+  }
+
+  /* The card picker previews at about 290px. The outline stretches with the
+     card but the buttons don't, so widen one and tighten the other. */
+  @container (max-width: 315px) {
+    .peanut-shell { width: auto; margin: 0 -6px; padding: 18px 6px 24px; }
+    .crown { grid-template-columns: 76px auto 76px; gap: 5px; }
+    button.crown-btn { padding: 3px 2px; letter-spacing: 0; }
+    button.tivo-bubble { width: 84px; height: 56px; padding: 4px 6px; }
+    button.tivo-bubble svg.tivo-wordmark { width: 70px; height: 44px; }
+    .nav-row { grid-template-columns: 44px 144px 44px; gap: 5px; }
+    .ring-well { width: 144px; height: 144px; }
+    button.oval-sm { padding: 4px 1px; letter-spacing: 0; }
+    .ring-well button.select-dome { padding: 0; letter-spacing: 0; }
+    button.rec-dot { padding: 0; letter-spacing: 0; }
   }
 `;
 
